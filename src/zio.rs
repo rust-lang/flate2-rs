@@ -1,19 +1,35 @@
 use crate::io;
 use crate::io::{BufRead, Write};
 use alloc::vec::Vec;
+use core::fmt;
 use core::mem;
 
 use crate::{
     Compress, CompressError, Decompress, DecompressError, FlushCompress, FlushDecompress, Status,
 };
 
-#[derive(Debug)]
 pub struct Writer<W: Write, D: Ops> {
     obj: Option<W>,
     pub data: D,
+    // Initialized up to `buf.len()`: the codec fills `buf[buf_len..]` and
+    // `buf[buf_pos..buf_len]` still has to reach `obj`.
     buf: Vec<u8>,
+    buf_len: usize,
     finished: bool,
     buf_pos: usize,
+}
+
+// Not derived, so that only the pending part of `buf` is printed.
+impl<W: Write + fmt::Debug, D: Ops + fmt::Debug> fmt::Debug for Writer<W, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Writer")
+            .field("obj", &self.obj)
+            .field("data", &self.data)
+            .field("buf", &&self.buf[..self.buf_len])
+            .field("finished", &self.finished)
+            .field("buf_pos", &self.buf_pos)
+            .finish()
+    }
 }
 
 pub trait Ops {
@@ -28,12 +44,6 @@ pub trait Ops {
         &mut self,
         input: &[u8],
         output: &mut [u8],
-        flush: Self::Flush,
-    ) -> Result<Status, Self::Error>;
-    fn run_vec(
-        &mut self,
-        input: &[u8],
-        output: &mut Vec<u8>,
         flush: Self::Flush,
     ) -> Result<Status, Self::Error>;
     fn flush<W: Write>(writer: &mut Writer<W, Self>) -> io::Result<()>
@@ -63,22 +73,12 @@ impl Ops for Compress {
     ) -> Result<Status, CompressError> {
         self.compress(input, output, flush)
     }
-    fn run_vec(
-        &mut self,
-        input: &[u8],
-        output: &mut Vec<u8>,
-        flush: FlushCompress,
-    ) -> Result<Status, CompressError> {
-        self.compress_vec(input, output, flush)
-    }
 
     fn flush<W: Write>(writer: &mut Writer<W, Self>) -> io::Result<()> {
         loop {
             writer.dump()?;
-            writer
-                .data
-                .compress_vec(&[], &mut writer.buf, FlushCompress::Sync)?;
-            if writer.buf.len() < writer.buf.capacity() {
+            writer.run(&[], FlushCompress::Sync)?;
+            if writer.buf_len < writer.buf.len() {
                 return writer.dump();
             }
             // A full buffer may leave the sync flush incomplete; repeat it with fresh space.
@@ -108,28 +108,16 @@ impl Ops for Decompress {
     ) -> Result<Status, DecompressError> {
         self.decompress(input, output, flush)
     }
-    fn run_vec(
-        &mut self,
-        input: &[u8],
-        output: &mut Vec<u8>,
-        flush: FlushDecompress,
-    ) -> Result<Status, DecompressError> {
-        self.decompress_vec(input, output, flush)
-    }
 
     fn flush<W: Write>(writer: &mut Writer<W, Self>) -> io::Result<()> {
         writer.dump()?;
-        writer
-            .data
-            .decompress_vec(&[], &mut writer.buf, FlushDecompress::Sync)?;
+        writer.run(&[], FlushDecompress::Sync)?;
 
         // Decoders can leave pending output even after producing a short chunk.
         loop {
             writer.dump()?;
             let before = writer.data.total_out();
-            writer
-                .data
-                .decompress_vec(&[], &mut writer.buf, FlushDecompress::None)?;
+            writer.run(&[], FlushDecompress::None)?;
             if before == writer.data.total_out() {
                 return Ok(());
             }
@@ -217,6 +205,7 @@ impl<W: Write, D: Ops> Writer<W, D> {
             obj: Some(w),
             data: d,
             buf: Vec::with_capacity(32 * 1024),
+            buf_len: 0,
             finished: false,
             buf_pos: 0,
         }
@@ -239,10 +228,7 @@ impl<W: Write, D: Ops> Writer<W, D> {
             self.dump()?;
 
             let before = self.data.total_out();
-            let status = self
-                .data
-                .run_vec(&[], &mut self.buf, Flush::finish())
-                .map_err(Into::into)?;
+            let status = self.run(&[], Flush::finish()).map_err(Into::into)?;
             if status == Status::StreamEnd {
                 self.finished = true;
                 return self.dump();
@@ -262,7 +248,7 @@ impl<W: Write, D: Ops> Writer<W, D> {
     }
 
     pub fn replace(&mut self, w: W) -> W {
-        self.buf.clear();
+        self.buf_len = 0;
         self.finished = false;
         self.buf_pos = 0;
         mem::replace(self.get_mut(), w)
@@ -288,6 +274,16 @@ impl<W: Write, D: Ops> Writer<W, D> {
         self.obj.is_some()
     }
 
+    // Runs the codec with the free part of `buf` as output, after a `dump`.
+    // The `_vec` methods are not used here because miniz_oxide zeroes the
+    // spare capacity on each call.
+    fn run(&mut self, input: &[u8], flush: D::Flush) -> Result<Status, D::Error> {
+        let before = self.data.total_out();
+        let ret = self.data.run(input, &mut self.buf[self.buf_len..], flush);
+        self.buf_len += (self.data.total_out() - before) as usize;
+        ret
+    }
+
     // Returns total written bytes and status of underlying codec
     pub(crate) fn write_with_status(&mut self, buf: &[u8]) -> io::Result<(usize, Status)> {
         // miniz isn't guaranteed to actually write any of the buffer provided,
@@ -300,16 +296,12 @@ impl<W: Write, D: Ops> Writer<W, D> {
             self.dump()?;
 
             let before_in = self.data.total_in();
-            let ret = self.data.run_vec(buf, &mut self.buf, D::Flush::none());
+            let ret = self.run(buf, D::Flush::none());
             let written = (self.data.total_in() - before_in) as usize;
             let is_stream_end = matches!(ret, Ok(Status::StreamEnd));
 
             // Without input consumed or output to drain, retrying can loop forever.
-            if !buf.is_empty()
-                && written == 0
-                && ret.is_ok()
-                && !is_stream_end
-                && !self.buf.is_empty()
+            if !buf.is_empty() && written == 0 && ret.is_ok() && !is_stream_end && self.buf_len != 0
             {
                 continue;
             }
@@ -333,14 +325,20 @@ impl<W: Write, D: Ops> Writer<W, D> {
             .obj
             .as_mut()
             .expect("inner writer should only be taken when the outer writer is consumed");
-        while self.buf_pos < self.buf.len() {
-            let n = obj.write(&self.buf[self.buf_pos..])?;
+        while self.buf_pos < self.buf_len {
+            let n = obj.write(&self.buf[self.buf_pos..self.buf_len])?;
             if n == 0 {
                 return Err(io::ErrorKind::WriteZero.into());
             }
             self.buf_pos += n;
         }
-        self.buf.clear();
+        if self.buf_len == self.buf.len() && self.buf.len() < self.buf.capacity() {
+            // The codec used all the room it had, or has none yet. Zero the
+            // buffer as it grows: a short stream never needs all of it.
+            let len = (self.buf.len() * 2).clamp(1024, self.buf.capacity());
+            self.buf.resize(len, 0);
+        }
+        self.buf_len = 0;
         self.buf_pos = 0;
         Ok(())
     }
