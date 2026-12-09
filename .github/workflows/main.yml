@@ -35,12 +35,13 @@ jobs:
             rust: stable-x86_64-gnu
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
+      MATRIX_RUST: ${{ matrix.rust }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         persist-credentials: false
     - name: Install Rust (rustup)
-      run: rustup update ${{ matrix.rust }} --no-self-update && rustup default ${{ matrix.rust }}
+      run: rustup update ${MATRIX_RUST} --no-self-update && rustup default ${MATRIX_RUST}
       shell: bash
     - run: cargo build
     - run: cargo test
