@@ -35,10 +35,13 @@ jobs:
             rust: stable-x86_64-gnu
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
+      MATRIX_RUST: ${{ matrix.rust }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install Rust (rustup)
-      run: rustup update ${{ matrix.rust }} --no-self-update && rustup default ${{ matrix.rust }}
+      run: rustup update ${MATRIX_RUST} --no-self-update && rustup default ${MATRIX_RUST}
       shell: bash
     - run: cargo build
     - run: cargo test
@@ -63,7 +66,9 @@ jobs:
     name: Rustfmt, Docs and Clippy
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update stable && rustup default stable && rustup component add rustfmt && rustup component add clippy
     - run: cargo fmt -- --check
@@ -81,13 +86,15 @@ jobs:
     permissions:
       checks: write # Required by `rustsec/audit-check` to create the "Security audit" check run.
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Generate Cargo.lock # explicitly generate the lockfile, see https://github.com/rustsec/audit-check/issues/27
         run: cargo generate-lockfile
 
       - name: Audit Check
-        uses: rustsec/audit-check@v2.0.0
+        uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -97,11 +104,15 @@ jobs:
     strategy:
       matrix:
         target: [wasm32-unknown-unknown, wasm32-wasip1]
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install Rust
-      run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
-    - run: cargo build --target ${{ matrix.target }}
+      run: rustup update stable && rustup default stable && rustup target add ${MATRIX_TARGET}
+    - run: cargo build --target ${MATRIX_TARGET}
 
   no_std:
     name: no_std
@@ -114,12 +125,16 @@ jobs:
             flags: -Zbuild-std=core,alloc
     env:
       RUSTFLAGS: "--cfg flate2_unstable_nightly_alloc_io"
+      MATRIX_TARGET: ${{ matrix.target }}
+      MATRIX_FLAGS: ${{ matrix.flags }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update nightly && rustup default nightly
     - name: Install Target
-      run: rustup target add ${{ matrix.target }}
+      run: rustup target add ${MATRIX_TARGET}
       if: matrix.target != 'thumbv4t-none-eabi'
     - name: Install rust-src
       run: rustup component add rust-src
@@ -127,7 +142,7 @@ jobs:
       # Tests require access to the `test` crate, which requires `std`. The goal
       # of this job is to simply confirm compilation on `no_std` targets succeeeds.
       # Testing the `no_std` confirmation is done above.
-    - run: cargo build ${{ matrix.flags }} --target ${{ matrix.target }} --no-default-features --features rust_backend
+    - run: cargo build ${MATRIX_FLAGS} --target ${MATRIX_TARGET} --no-default-features --features rust_backend
 
   no_std_example:
     name: no_std (Example)
@@ -135,16 +150,20 @@ jobs:
     strategy:
       matrix:
         target: [x86_64-unknown-uefi, x86_64-unknown-linux-gnu]
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update nightly && rustup default nightly
     - name: Install Target
-      run: rustup target add ${{ matrix.target }}
+      run: rustup target add ${MATRIX_TARGET}
     - name: Install QEMU
       run: sudo apt update && sudo apt install qemu-system qemu-utils ovmf -y && sudo chmod +x ./examples/no_std/run.uefi.sh
       if: matrix.target == 'x86_64-unknown-uefi'
-    - run: cargo run --target ${{ matrix.target }} --features qemu
+    - run: cargo run --target ${MATRIX_TARGET} --features qemu
       working-directory: ./examples/no_std
 
   minimum:
@@ -156,7 +175,9 @@ jobs:
     env:
       version: 1.67.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust (rustup)
         run: |
           rustup toolchain install ${version} nightly --profile minimal --no-self-update
@@ -179,7 +200,9 @@ jobs:
       # If this is changed to pass tests, then set `rust-version` in `Cargo.toml` to the same version.
       version: 1.67.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust (rustup)
         run: rustup update ${version} --no-self-update && rustup default ${version}
         shell: bash
