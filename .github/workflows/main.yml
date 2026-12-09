@@ -37,6 +37,8 @@ jobs:
       RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
     - name: Install Rust (rustup)
       run: rustup update ${{ matrix.rust }} --no-self-update && rustup default ${{ matrix.rust }}
       shell: bash
@@ -64,6 +66,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update stable && rustup default stable && rustup component add rustfmt && rustup component add clippy
     - run: cargo fmt -- --check
@@ -82,6 +86,8 @@ jobs:
       checks: write # Required by `rustsec/audit-check` to create the "Security audit" check run.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Generate Cargo.lock # explicitly generate the lockfile, see https://github.com/rustsec/audit-check/issues/27
         run: cargo generate-lockfile
@@ -99,6 +105,8 @@ jobs:
         target: [wasm32-unknown-unknown, wasm32-wasip1]
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
     - run: cargo build --target ${{ matrix.target }}
@@ -116,6 +124,8 @@ jobs:
       RUSTFLAGS: "--cfg flate2_unstable_nightly_alloc_io"
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update nightly && rustup default nightly
     - name: Install Target
@@ -137,6 +147,8 @@ jobs:
         target: [x86_64-unknown-uefi, x86_64-unknown-linux-gnu]
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        persist-credentials: false
     - name: Install Rust
       run: rustup update nightly && rustup default nightly
     - name: Install Target
@@ -157,6 +169,8 @@ jobs:
       version: 1.67.0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Install Rust (rustup)
         run: |
           rustup toolchain install ${version} nightly --profile minimal --no-self-update
@@ -180,6 +194,8 @@ jobs:
       version: 1.67.0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - name: Install Rust (rustup)
         run: rustup update ${version} --no-self-update && rustup default ${version}
         shell: bash
