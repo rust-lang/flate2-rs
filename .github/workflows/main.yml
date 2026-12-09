@@ -103,13 +103,15 @@ jobs:
     strategy:
       matrix:
         target: [wasm32-unknown-unknown, wasm32-wasip1]
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         persist-credentials: false
     - name: Install Rust
-      run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
-    - run: cargo build --target ${{ matrix.target }}
+      run: rustup update stable && rustup default stable && rustup target add ${MATRIX_TARGET}
+    - run: cargo build --target ${MATRIX_TARGET}
 
   no_std:
     name: no_std
@@ -122,6 +124,7 @@ jobs:
             flags: -Zbuild-std=core,alloc
     env:
       RUSTFLAGS: "--cfg flate2_unstable_nightly_alloc_io"
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
@@ -129,7 +132,7 @@ jobs:
     - name: Install Rust
       run: rustup update nightly && rustup default nightly
     - name: Install Target
-      run: rustup target add ${{ matrix.target }}
+      run: rustup target add ${MATRIX_TARGET}
       if: matrix.target != 'thumbv4t-none-eabi'
     - name: Install rust-src
       run: rustup component add rust-src
@@ -137,7 +140,7 @@ jobs:
       # Tests require access to the `test` crate, which requires `std`. The goal
       # of this job is to simply confirm compilation on `no_std` targets succeeeds.
       # Testing the `no_std` confirmation is done above.
-    - run: cargo build ${{ matrix.flags }} --target ${{ matrix.target }} --no-default-features --features rust_backend
+    - run: cargo build ${{ matrix.flags }} --target ${MATRIX_TARGET} --no-default-features --features rust_backend
 
   no_std_example:
     name: no_std (Example)
@@ -145,6 +148,8 @@ jobs:
     strategy:
       matrix:
         target: [x86_64-unknown-uefi, x86_64-unknown-linux-gnu]
+    env:
+      MATRIX_TARGET: ${{ matrix.target }}
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
@@ -152,11 +157,11 @@ jobs:
     - name: Install Rust
       run: rustup update nightly && rustup default nightly
     - name: Install Target
-      run: rustup target add ${{ matrix.target }}
+      run: rustup target add ${MATRIX_TARGET}
     - name: Install QEMU
       run: sudo apt update && sudo apt install qemu-system qemu-utils ovmf -y && sudo chmod +x ./examples/no_std/run.uefi.sh
       if: matrix.target == 'x86_64-unknown-uefi'
-    - run: cargo run --target ${{ matrix.target }} --features qemu
+    - run: cargo run --target ${MATRIX_TARGET} --features qemu
       working-directory: ./examples/no_std
 
   minimum:
