@@ -131,6 +131,15 @@ fn set_dictionary_with_zlib_header() {
     assert_eq!(required_adler, dictionary_adler,
                "the Adler-32 checksum should match the value when the dictionary was set on the compressor");
 
+    // Rejecting the wrong dictionary must allow a retry on the same stream.
+    #[cfg(feature = "any_c_zlib")]
+    {
+        let before = (decoder.total_in(), decoder.total_out());
+        let err = decoder.set_dictionary(b"other").unwrap_err();
+        assert_eq!(err.needs_dictionary(), Some(required_adler));
+        assert_eq!((decoder.total_in(), decoder.total_out()), before);
+    }
+
     let actual_adler = decoder.set_dictionary(dictionary).unwrap();
 
     assert_eq!(required_adler, actual_adler);
@@ -237,4 +246,32 @@ fn set_level_is_effective() {
         encoded_best.len(),
         encoded_none.len(),
     );
+}
+
+#[cfg(feature = "any_zlib")]
+#[test]
+fn set_level_after_reset() {
+    let input = [42; 1024];
+    let mut encoder = Compress::new(Compression::none(), true);
+    let mut encoded = Vec::with_capacity(2048);
+    encoder
+        .compress_vec(&input, &mut encoded, FlushCompress::Finish)
+        .unwrap();
+    let uncompressed_len = encoded.len();
+
+    encoder.reset();
+    encoder.set_level(Compression::best()).unwrap();
+    encoded.clear();
+    encoder
+        .compress_vec(&input, &mut encoded, FlushCompress::Finish)
+        .unwrap();
+    assert!(encoded.len() < uncompressed_len);
+
+    let mut decoder = Decompress::new(true);
+    let mut decoded = [0; 1024];
+    let status = decoder
+        .decompress(&encoded, &mut decoded, FlushDecompress::Finish)
+        .unwrap();
+    assert_eq!(status, flate2::Status::StreamEnd);
+    assert_eq!(decoded, input);
 }
