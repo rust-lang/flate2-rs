@@ -73,6 +73,10 @@ impl Ops for Compress {
     }
 
     fn flush<W: Write>(writer: &mut Writer<W, Self>) -> io::Result<()> {
+        if writer.finished {
+            // Nothing left to sync, and zlib rejects a sync flush after `Finish`.
+            return writer.dump();
+        }
         loop {
             writer.dump()?;
             writer
