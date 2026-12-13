@@ -24,9 +24,7 @@ pub trait Ops {
     const REQUIRES_STREAM_END: bool;
     fn total_in(&self) -> u64;
     fn total_out(&self) -> u64;
-    fn can_read_without_input(&self) -> bool {
-        false
-    }
+    fn can_read_without_input(&self) -> bool;
     fn run(
         &mut self,
         input: &[u8],
@@ -57,6 +55,9 @@ impl Ops for Compress {
     }
     fn total_out(&self) -> u64 {
         self.total_out()
+    }
+    fn can_read_without_input(&self) -> bool {
+        self.can_read_without_input()
     }
     fn run(
         &mut self,

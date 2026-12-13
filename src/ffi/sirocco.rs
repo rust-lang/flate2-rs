@@ -158,10 +158,6 @@ impl InflateBackend for Inflate {
         }
     }
 
-    fn can_read_without_input(&self) -> bool {
-        self.pending < self.pos || self.done
-    }
-
     fn decompress(
         &mut self,
         input: &[u8],
@@ -272,6 +268,10 @@ impl Backend for Inflate {
     fn total_out(&self) -> u64 {
         self.total_out
     }
+
+    fn can_read_without_input(&self) -> bool {
+        self.pending < self.pos || self.done
+    }
 }
 
 pub struct Deflate {
@@ -281,8 +281,7 @@ pub struct Deflate {
     buf: Vec<u8>,
     /// The end of the input in `buf`.
     len: usize,
-    /// A flush that filled the output; sirocco wants it repeated, with no
-    /// new input, until it's out.
+    /// The flush mode to repeat without new input while output is pending.
     pending_flush: Option<Flush>,
     /// The trailer is written.
     finished: bool,
@@ -347,7 +346,7 @@ impl DeflateBackend for Deflate {
 
         let (mut in_pos, mut out_pos) = (0, 0);
         loop {
-            // Finish a flush that filled the output before taking more input.
+            // Drain pending output before taking more input.
             let pending = self.pending_flush.take();
             if pending.is_none() && in_pos < input.len() {
                 if self.len == self.buf.len() && !grow(&mut self.buf) {
@@ -375,9 +374,7 @@ impl DeflateBackend for Deflate {
                 break;
             }
             if full {
-                if f != Flush::None {
-                    self.pending_flush = Some(f);
-                }
+                self.pending_flush = Some(f);
                 break;
             }
             if pending.is_some() {
@@ -417,6 +414,11 @@ impl Backend for Deflate {
     #[inline]
     fn total_out(&self) -> u64 {
         self.enc.total_out()
+    }
+
+    fn can_read_without_input(&self) -> bool {
+        // The read loop drains with no flush, which cannot resume Finish.
+        matches!(self.pending_flush, Some(f) if f != Flush::Finish)
     }
 }
 

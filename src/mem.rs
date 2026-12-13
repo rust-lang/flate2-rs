@@ -264,6 +264,10 @@ impl Compress {
         self.inner.total_out()
     }
 
+    pub(crate) fn can_read_without_input(&self) -> bool {
+        self.inner.can_read_without_input()
+    }
+
     /// Specifies the compression dictionary to use.
     ///
     /// Returns the Adler-32 checksum of the dictionary.

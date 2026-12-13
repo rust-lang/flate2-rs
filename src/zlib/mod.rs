@@ -72,33 +72,68 @@ mod tests {
         not(any(feature = "any_zlib", feature = "miniz_oxide")),
         feature = "sirocco"
     ))]
-    #[test]
-    fn read_decoder_drains_pending_output_before_refill() {
-        struct OpenStream<'a>(&'a [u8]);
+    mod sirocco {
+        use super::*;
+
+        struct OpenStream<'a>(Option<&'a [u8]>);
 
         impl Read for OpenStream<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                if self.0.is_empty() {
-                    return Err(io::ErrorKind::WouldBlock.into());
+                match &mut self.0 {
+                    Some(input) if input.is_empty() => Err(io::ErrorKind::WouldBlock.into()),
+                    Some(input) => input.read(buf),
+                    None => Ok(0),
                 }
-                self.0.read(buf)
             }
         }
 
-        let mut input = vec![b'a'; 64 * 1024];
-        input[32 * 1024..].fill(b'b');
-        let mut encoder = write::ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&input).unwrap();
-        let compressed = encoder.finish().unwrap();
+        #[test]
+        fn read_decoder_drains_pending_output_before_refill() {
+            let mut input = vec![b'a'; 64 * 1024];
+            input[32 * 1024..].fill(b'b');
+            let mut encoder = write::ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(&input).unwrap();
+            let compressed = encoder.finish().unwrap();
 
-        let mut decoder = read::ZlibDecoder::new(OpenStream(&compressed));
-        let mut decoded = vec![0; input.len()];
-        let (first, second) = decoded.split_at_mut(32 * 1024);
-        assert_eq!(decoder.read(first).unwrap(), first.len());
-        assert_eq!(decoder.total_in(), compressed.len() as u64);
-        assert_eq!(decoder.read(second).unwrap(), second.len());
-        assert_eq!(decoder.read(&mut [0]).unwrap(), 0);
-        assert_eq!(decoded, input);
+            let mut decoder = read::ZlibDecoder::new(OpenStream(Some(&compressed)));
+            let mut decoded = vec![0; input.len()];
+            let (first, second) = decoded.split_at_mut(32 * 1024);
+            assert_eq!(decoder.read(first).unwrap(), first.len());
+            assert_eq!(decoder.total_in(), compressed.len() as u64);
+            assert_eq!(decoder.read(second).unwrap(), second.len());
+            assert_eq!(decoder.read(&mut [0]).unwrap(), 0);
+            assert_eq!(decoded, input);
+        }
+
+        #[test]
+        fn read_encoder_drains_pending_output_before_refill() {
+            let input = vec![b'a'; u16::MAX as usize];
+            let mut encoder = read::ZlibEncoder::new(OpenStream(Some(&input)), Compression::none());
+            let mut compressed = Vec::new();
+            let mut buf = [0; 1024];
+            loop {
+                match encoder.read(&mut buf) {
+                    Ok(n) => {
+                        assert_ne!(n, 0, "the source is still open");
+                        compressed.extend_from_slice(&buf[..n]);
+                    }
+                    Err(e) => {
+                        assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                        break;
+                    }
+                }
+            }
+            // The zlib header and the complete stored block precede WouldBlock.
+            assert_eq!(compressed.len(), 2 + 5 + input.len());
+
+            encoder.get_mut().0 = None;
+            encoder.read_to_end(&mut compressed).unwrap();
+            let mut decoded = Vec::new();
+            read::ZlibDecoder::new(compressed.as_slice())
+                .read_to_end(&mut decoded)
+                .unwrap();
+            assert_eq!(decoded, input);
+        }
     }
 
     #[test]

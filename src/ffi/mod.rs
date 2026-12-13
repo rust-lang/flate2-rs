@@ -19,15 +19,15 @@ fn initialize_buffer(output: &mut [MaybeUninit<u8>]) -> &mut [u8] {
 pub trait Backend: Sync + Send {
     fn total_in(&self) -> u64;
     fn total_out(&self) -> u64;
+    /// Whether the codec can produce output or report stream end with empty
+    /// input, nonempty output, and no flush.
+    fn can_read_without_input(&self) -> bool {
+        false
+    }
 }
 
 pub trait InflateBackend: Backend {
     fn make(zlib_header: bool, window_bits: u8) -> Self;
-    /// Whether `decompress` with empty input, nonempty output, and no flush
-    /// can produce output or report stream end.
-    fn can_read_without_input(&self) -> bool {
-        false
-    }
     fn decompress(
         &mut self,
         input: &[u8],
