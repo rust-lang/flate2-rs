@@ -201,12 +201,21 @@ impl InflateBackend for Inflate {
             // then a `BufError` without progress, which callers check for,
             // rather than an error that ends the stream.
             // sirocco decodes into the window from `pos` on.
+            let before_out = self.dec.total_out();
             let r = self
                 .dec
                 .decompress(&input[in_pos..], &mut self.window, false);
             let (consumed, written, done) = match r {
                 Ok(p) => (p.consumed, p.output.len(), p.done),
-                Err(e) => break Some(e),
+                Err(e) => {
+                    // A failing step can write to the window before reporting the error.
+                    let written = (self.dec.total_out() - before_out) as usize;
+                    let n = written.min(output.len() - out_pos);
+                    output[out_pos..out_pos + n]
+                        .copy_from_slice(&self.window[self.pos..self.pos + n]);
+                    out_pos += n;
+                    break Some(e);
+                }
             };
             self.capture_header(&input[in_pos..in_pos + consumed]);
             in_pos += consumed;
@@ -431,26 +440,28 @@ mod tests {
 
     #[test]
     fn checksum_error_preserves_decompression_progress() {
-        let input = vec![b'a'; 3 * MIN_BUF];
-        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
-        encoder.write_all(&input).unwrap();
-        let mut compressed = encoder.finish().unwrap();
-        *compressed.last_mut().unwrap() ^= 1;
+        let large = vec![b'a'; 3 * MIN_BUF];
+        for (input, capacity) in [(&b"hello"[..], 5), (b"hello", 2), (&large, large.len())] {
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+            encoder.write_all(input).unwrap();
+            let mut compressed = encoder.finish().unwrap();
+            *compressed.last_mut().unwrap() ^= 1;
 
-        for flush in [FlushDecompress::None, FlushDecompress::Finish] {
-            let mut decoder = Decompress::new(true);
-            let mut output = Vec::with_capacity(input.len());
-            let error = decoder
-                .decompress_vec(&compressed, &mut output, flush)
-                .unwrap_err();
+            for flush in [FlushDecompress::None, FlushDecompress::Finish] {
+                let mut decoder = Decompress::new(true);
+                let mut output = Vec::with_capacity(capacity);
+                let error = decoder
+                    .decompress_vec(&compressed, &mut output, flush)
+                    .unwrap_err();
 
-            assert_eq!(
-                error.message(),
-                Some("checksum mismatch in compressed data")
-            );
-            assert_eq!(decoder.total_in(), compressed.len() as u64);
-            assert_eq!(decoder.total_out(), (2 * MIN_BUF) as u64);
-            assert_eq!(output, input[..2 * MIN_BUF]);
+                assert_eq!(
+                    error.message(),
+                    Some("checksum mismatch in compressed data")
+                );
+                assert_eq!(decoder.total_in(), compressed.len() as u64);
+                assert_eq!(decoder.total_out(), capacity as u64);
+                assert_eq!(output, input[..capacity]);
+            }
         }
     }
 }
