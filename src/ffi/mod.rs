@@ -23,6 +23,11 @@ pub trait Backend: Sync + Send {
 
 pub trait InflateBackend: Backend {
     fn make(zlib_header: bool, window_bits: u8) -> Self;
+    /// Whether `decompress` with empty input, nonempty output, and no flush
+    /// can produce output or report stream end.
+    fn can_read_without_input(&self) -> bool {
+        false
+    }
     fn decompress(
         &mut self,
         input: &[u8],

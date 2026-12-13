@@ -158,6 +158,10 @@ impl InflateBackend for Inflate {
         }
     }
 
+    fn can_read_without_input(&self) -> bool {
+        self.pending < self.pos || self.done
+    }
+
     fn decompress(
         &mut self,
         input: &[u8],

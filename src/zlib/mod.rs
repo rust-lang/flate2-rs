@@ -68,6 +68,39 @@ mod tests {
         assert_eq!(r.total_in(), result_len as u64);
     }
 
+    #[cfg(all(
+        not(any(feature = "any_zlib", feature = "miniz_oxide")),
+        feature = "sirocco"
+    ))]
+    #[test]
+    fn read_decoder_drains_pending_output_before_refill() {
+        struct OpenStream<'a>(&'a [u8]);
+
+        impl Read for OpenStream<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                if self.0.is_empty() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                self.0.read(buf)
+            }
+        }
+
+        let mut input = vec![b'a'; 64 * 1024];
+        input[32 * 1024..].fill(b'b');
+        let mut encoder = write::ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&input).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut decoder = read::ZlibDecoder::new(OpenStream(&compressed));
+        let mut decoded = vec![0; input.len()];
+        let (first, second) = decoded.split_at_mut(32 * 1024);
+        assert_eq!(decoder.read(first).unwrap(), first.len());
+        assert_eq!(decoder.total_in(), compressed.len() as u64);
+        assert_eq!(decoder.read(second).unwrap(), second.len());
+        assert_eq!(decoder.read(&mut [0]).unwrap(), 0);
+        assert_eq!(decoded, input);
+    }
+
     #[test]
     fn roundtrip2() {
         let v = crate::random_bytes().take(1024 * 1024).collect::<Vec<_>>();

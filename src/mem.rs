@@ -460,6 +460,10 @@ impl Decompress {
         self.inner.total_out()
     }
 
+    pub(crate) fn can_read_without_input(&self) -> bool {
+        self.inner.can_read_without_input()
+    }
+
     /// Decompresses the input data into the output, consuming only as much
     /// input as needed and writing as much output as possible.
     ///
