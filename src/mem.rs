@@ -271,30 +271,7 @@ impl Compress {
     /// Specifies the compression dictionary to use.
     ///
     /// Returns the Adler-32 checksum of the dictionary.
-    #[cfg(feature = "any_c_zlib")]
-    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, CompressError> {
-        // SAFETY: The field `inner` must always be accessed as a raw pointer,
-        // since it points to a cyclic structure. No copies of `inner` can be
-        // retained for longer than the lifetime of `self.inner.inner.stream_wrapper`.
-        let stream = self.inner.inner.stream_wrapper.inner;
-        let rc = unsafe {
-            (*stream).msg = core::ptr::null_mut();
-            assert!(dictionary.len() < ffi::uInt::MAX as usize);
-            ffi::deflateSetDictionary(stream, dictionary.as_ptr(), dictionary.len() as ffi::uInt)
-        };
-
-        match rc {
-            ffi::MZ_STREAM_ERROR => compress_failed(self.inner.inner.msg()),
-            #[allow(clippy::unnecessary_cast)]
-            ffi::MZ_OK => Ok(unsafe { (*stream).adler } as u32),
-            c => panic!("unknown return code: {}", c),
-        }
-    }
-
-    /// Specifies the compression dictionary to use.
-    ///
-    /// Returns the Adler-32 checksum of the dictionary.
-    #[cfg(all(not(feature = "any_c_zlib"), feature = "zlib-rs"))]
+    #[cfg(feature = "any_zlib")]
     pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, CompressError> {
         self.inner.set_dictionary(dictionary)
     }
@@ -318,30 +295,7 @@ impl Compress {
     /// ensures that the function will succeed on the first call.
     #[cfg(feature = "any_zlib")]
     pub fn set_level(&mut self, level: Compression) -> Result<(), CompressError> {
-        #[cfg(all(not(feature = "any_c_zlib"), feature = "zlib-rs"))]
-        {
-            self.inner.set_level(level)
-        }
-
-        #[cfg(feature = "any_c_zlib")]
-        {
-            use core::ffi::c_int;
-            // SAFETY: The field `inner` must always be accessed as a raw pointer,
-            // since it points to a cyclic structure. No copies of `inner` can be
-            // retained for longer than the lifetime of `self.inner.inner.stream_wrapper`.
-            let stream = self.inner.inner.stream_wrapper.inner;
-            unsafe {
-                (*stream).msg = core::ptr::null_mut();
-            }
-            let rc =
-                unsafe { ffi::deflateParams(stream, level.0 as c_int, ffi::MZ_DEFAULT_STRATEGY) };
-
-            match rc {
-                ffi::MZ_OK => Ok(()),
-                ffi::MZ_BUF_ERROR => compress_failed(self.inner.inner.msg()),
-                c => panic!("unknown return code: {}", c),
-            }
-        }
+        self.inner.set_level(level)
     }
 
     /// Compresses the input data into the output, consuming only as much
@@ -545,29 +499,7 @@ impl Decompress {
     }
 
     /// Specifies the decompression dictionary to use.
-    #[cfg(feature = "any_c_zlib")]
-    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, DecompressError> {
-        // SAFETY: The field `inner` must always be accessed as a raw pointer,
-        // since it points to a cyclic structure. No copies of `inner` can be
-        // retained for longer than the lifetime of `self.inner.inner.stream_wrapper`.
-        let stream = self.inner.inner.stream_wrapper.inner;
-        let rc = unsafe {
-            (*stream).msg = core::ptr::null_mut();
-            assert!(dictionary.len() < ffi::uInt::MAX as usize);
-            ffi::inflateSetDictionary(stream, dictionary.as_ptr(), dictionary.len() as ffi::uInt)
-        };
-
-        #[allow(clippy::unnecessary_cast)]
-        match rc {
-            ffi::MZ_STREAM_ERROR => decompress_failed(self.inner.inner.msg()),
-            ffi::MZ_DATA_ERROR => decompress_need_dict(unsafe { (*stream).adler } as u32),
-            ffi::MZ_OK => Ok(unsafe { (*stream).adler } as u32),
-            c => panic!("unknown return code: {}", c),
-        }
-    }
-
-    /// Specifies the decompression dictionary to use.
-    #[cfg(all(not(feature = "any_c_zlib"), feature = "zlib-rs"))]
+    #[cfg(feature = "any_zlib")]
     pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, DecompressError> {
         self.inner.set_dictionary(dictionary)
     }
