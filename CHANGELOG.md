@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0](https://github.com/rust-lang/flate2-rs/compare/v1.1.11...v1.2.0) - 2026-12-13
+
+### Added
+
+- *(bufread)* add DeflateEncoder state reuse
+- *(bufread)* expose ZlibEncoder compression state
+- *(bufread)* expose ZlibDecoder decompression state
+- Allow the Decompressor state to be reused in bufread::DeflateDecoder
+
+### Other
+
+- Merge pull request #589 from srijs/feat/sirocco
+- Run shared codec integration tests on every backend
+- Size whole-file benchmark output buffers per file
+- Preserve Sirocco output from a failing decode step
+- Drain pending Sirocco encoder output before refilling the source
+- Guard backend benchmarks against test runs and empty samples
+- Preserve Sirocco decompression progress on error
+- Drain Sirocco decoder output before refilling the source
+- Add a benchmark of the selected backend
+- Add an opt-in Sirocco DEFLATE backend
+- *(deps)* Bump `actions/checkout` to 7.0.1
+- Expand `matrix.flags` in `env`
+- Expand `matrix.rust` in `env`
+- Expand `matrix.target` in `env`
+- Disable credential persistence
+- Pin `rustsec/audit-check` to 2.0.0 hash
+- Pin `actions/upload-artifact` to 4.6.2 hash
+- Pin `actions/checkout` to 4.4.0 hash
+- Restrict GitHub Actions token permissions
+- *(bufread)* address state-reuse review feedback
+- *(bufread)* align DeflateDecoder state-reuse API
+
 ## [1.1.11](https://github.com/rust-lang/flate2-rs/compare/v1.1.10...v1.1.11) - 2026-11-06
 
 ### Fixed
