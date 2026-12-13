@@ -1,6 +1,7 @@
-//! Validate that certain feature-gated functionality is still available.
+//! Validate compression levels and feature-gated functionality.
+use flate2::{Compress, Compression, FlushCompress, Status};
 #[cfg(feature = "any_zlib")]
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
+use flate2::{Decompress, FlushDecompress};
 
 // Unsupported for `miniz_oxide`.
 #[cfg(feature = "any_zlib")]
@@ -181,33 +182,14 @@ fn set_dictionary_raw() {
     assert_eq!(&decoded[..decoder.total_out() as usize], string);
 }
 
-// Unsupported for `miniz_oxide`.
-#[cfg(feature = "any_zlib")]
 #[test]
 fn compression_levels_are_effective() {
     let input = b"hello hello hello hello hello hello hello hello";
-
-    // Compress with no compression
-    let mut encoded_none = Vec::new();
-    Compress::new(Compression::none(), true)
-        .compress_vec(input, &mut encoded_none, FlushCompress::Finish)
-        .unwrap();
-
-    // Compress with best compression
-    let mut encoded_best = Vec::new();
-    Compress::new(Compression::best(), true)
-        .compress_vec(input, &mut encoded_best, FlushCompress::Finish)
-        .unwrap();
-
-    assert!(
-        encoded_best.len() <= encoded_none.len(),
-        "best compression produced larger output than no compression: best={}, none={}",
-        encoded_best.len(),
-        encoded_none.len(),
-    );
+    let stored = compressed_len(Compress::new(Compression::none(), true), input);
+    let best = compressed_len(Compress::new(Compression::best(), true), input);
+    assert!(best < stored, "best={}, stored={}", best, stored);
 }
 
-// Unsupported for `miniz_oxide`.
 #[cfg(feature = "any_zlib")]
 #[test]
 fn set_level_is_effective() {
@@ -215,26 +197,24 @@ fn set_level_is_effective() {
     let no_compression = Compression::none();
     let best_compression = Compression::best();
 
-    // Compress with no compression
-    let mut encoded_none = Vec::new();
     let mut compress = Compress::new(best_compression, true);
     compress.set_level(no_compression).unwrap();
-    compress
-        .compress_vec(input, &mut encoded_none, FlushCompress::Finish)
-        .unwrap();
+    let stored = compressed_len(compress, input);
 
-    // Compress with best compression
-    let mut encoded_best = Vec::new();
     let mut compress = Compress::new(no_compression, true);
     compress.set_level(best_compression).unwrap();
-    compress
-        .compress_vec(input, &mut encoded_best, FlushCompress::Finish)
-        .unwrap();
+    let best = compressed_len(compress, input);
 
-    assert!(
-        encoded_best.len() <= encoded_none.len(),
-        "best compression produced larger output than no compression: best={}, none={}",
-        encoded_best.len(),
-        encoded_none.len(),
-    );
+    assert!(best < stored, "best={}, stored={}", best, stored);
+}
+
+fn compressed_len(mut compress: Compress, input: &[u8]) -> usize {
+    let mut encoded = Vec::with_capacity(1024);
+    let status = compress
+        .compress_vec(input, &mut encoded, FlushCompress::Finish)
+        .unwrap();
+    assert_eq!(status, Status::StreamEnd);
+    assert_eq!(compress.total_in(), input.len() as u64);
+    assert!(!encoded.is_empty());
+    encoded.len()
 }

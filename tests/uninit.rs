@@ -1,6 +1,4 @@
-#![cfg(all(feature = "zlib-rs", not(feature = "any_c_zlib")))]
-
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use std::mem::MaybeUninit;
 
 #[test]
@@ -19,6 +17,7 @@ fn uninit_compression_matches_initialized_compression() {
         .compress_uninit(&input, &mut uninitialized, FlushCompress::Finish)
         .unwrap();
 
+    assert_eq!(expected_status, Status::StreamEnd);
     assert_eq!(actual_status, expected_status);
     assert_eq!(actual.total_in(), expected.total_in());
     assert_eq!(actual.total_out(), expected.total_out());
@@ -33,9 +32,10 @@ fn uninit_decompression_matches_initialized_decompression() {
     let input = highly_compressible_input();
 
     let mut compressed = Vec::with_capacity(4096);
-    Compress::new(Compression::default(), true)
+    let status = Compress::new(Compression::default(), true)
         .compress_vec(&input, &mut compressed, FlushCompress::Finish)
         .unwrap();
+    assert_eq!(status, Status::StreamEnd);
 
     let mut initialized = vec![0; 4096];
     let mut expected = Decompress::new(true);
@@ -49,6 +49,7 @@ fn uninit_decompression_matches_initialized_decompression() {
         .decompress_uninit(&compressed, &mut uninitialized, FlushDecompress::Finish)
         .unwrap();
 
+    assert_eq!(expected_status, Status::StreamEnd);
     assert_eq!(actual_status, expected_status);
     assert_eq!(actual.total_in(), expected.total_in());
     assert_eq!(actual.total_out(), expected.total_out());

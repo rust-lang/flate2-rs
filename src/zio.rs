@@ -24,6 +24,7 @@ pub trait Ops {
     const REQUIRES_STREAM_END: bool;
     fn total_in(&self) -> u64;
     fn total_out(&self) -> u64;
+    fn can_read_without_input(&self) -> bool;
     fn run(
         &mut self,
         input: &[u8],
@@ -54,6 +55,9 @@ impl Ops for Compress {
     }
     fn total_out(&self) -> u64 {
         self.total_out()
+    }
+    fn can_read_without_input(&self) -> bool {
+        self.can_read_without_input()
     }
     fn run(
         &mut self,
@@ -99,6 +103,9 @@ impl Ops for Decompress {
     }
     fn total_out(&self) -> u64 {
         self.total_out()
+    }
+    fn can_read_without_input(&self) -> bool {
+        self.can_read_without_input()
     }
     fn run(
         &mut self,
@@ -168,10 +175,11 @@ where
     D: Ops,
 {
     loop {
+        let drain = !dst.is_empty() && data.can_read_without_input();
         let (read, consumed, ret, eof);
         {
-            let input = obj.fill_buf()?;
-            eof = input.is_empty();
+            let input = if drain { &[] } else { obj.fill_buf()? };
+            eof = !drain && input.is_empty();
             let before_out = data.total_out();
             let before_in = data.total_in();
             let flush = if eof {
@@ -183,7 +191,9 @@ where
             read = (data.total_out() - before_out) as usize;
             consumed = (data.total_in() - before_in) as usize;
         }
-        obj.consume(consumed);
+        if !drain {
+            obj.consume(consumed);
+        }
 
         match ret {
             // If we haven't read any data and we haven't hit EOF yet,
