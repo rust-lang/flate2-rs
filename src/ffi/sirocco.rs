@@ -182,7 +182,7 @@ impl InflateBackend for Inflate {
         }
 
         let (mut in_pos, mut out_pos) = (0, 0);
-        loop {
+        let failure = loop {
             // Hand out what's decoded first.
             let n = (self.pos - self.pending).min(output.len() - out_pos);
             output[out_pos..out_pos + n]
@@ -193,7 +193,7 @@ impl InflateBackend for Inflate {
             // window: the rest of the stream may produce no output, like the
             // final block's end or the zlib trailer.
             if self.done || (out_pos == output.len() && self.pending < self.pos) {
-                break;
+                break None;
             }
 
             if self.pos == self.window.len() && !grow(&mut self.window) {
@@ -210,15 +210,7 @@ impl InflateBackend for Inflate {
                 .decompress(&input[in_pos..], &mut self.window, false);
             let (consumed, written, done) = match r {
                 Ok(p) => (p.consumed, p.output.len(), p.done),
-                Err(e) => {
-                    self.failed = Some(e);
-                    if e == Error::PresetDictionary {
-                        if let Some(id) = self.dict_id(&input[in_pos..]) {
-                            return mem::decompress_need_dict(id);
-                        }
-                    }
-                    return mem::decompress_failed(ErrorMessage(message(e)));
-                }
+                Err(e) => break Some(e),
             };
             self.capture_header(&input[in_pos..in_pos + consumed]);
             in_pos += consumed;
@@ -226,12 +218,22 @@ impl InflateBackend for Inflate {
             self.done = done;
             if consumed == 0 && written == 0 && !done {
                 // Needs more input.
-                break;
+                break None;
             }
-        }
+        };
 
-        self.total_in += in_pos as u64;
+        // The failing decoder step can consume input without returning progress.
+        self.total_in = self.dec.total_in();
         self.total_out += out_pos as u64;
+        if let Some(e) = failure {
+            self.failed = Some(e);
+            if e == Error::PresetDictionary {
+                if let Some(id) = self.dict_id(&input[in_pos..]) {
+                    return mem::decompress_need_dict(id);
+                }
+            }
+            return mem::decompress_failed(ErrorMessage(message(e)));
+        }
         if self.done && self.pending == self.pos {
             Ok(Status::StreamEnd)
         } else if in_pos == 0 && out_pos == 0 {
@@ -415,5 +417,38 @@ impl Backend for Deflate {
     #[inline]
     fn total_out(&self) -> u64 {
         self.enc.total_out()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MIN_BUF;
+    use crate::io::Write;
+    use crate::{write::ZlibEncoder, Compression, Decompress, FlushDecompress};
+    use alloc::vec::Vec;
+
+    #[test]
+    fn checksum_error_preserves_decompression_progress() {
+        let input = vec![b'a'; 3 * MIN_BUF];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&input).unwrap();
+        let mut compressed = encoder.finish().unwrap();
+        *compressed.last_mut().unwrap() ^= 1;
+
+        for flush in [FlushDecompress::None, FlushDecompress::Finish] {
+            let mut decoder = Decompress::new(true);
+            let mut output = Vec::with_capacity(input.len());
+            let error = decoder
+                .decompress_vec(&compressed, &mut output, flush)
+                .unwrap_err();
+
+            assert_eq!(
+                error.message(),
+                Some("checksum mismatch in compressed data")
+            );
+            assert_eq!(decoder.total_in(), compressed.len() as u64);
+            assert_eq!(decoder.total_out(), (2 * MIN_BUF) as u64);
+            assert_eq!(output, input[..2 * MIN_BUF]);
+        }
     }
 }
