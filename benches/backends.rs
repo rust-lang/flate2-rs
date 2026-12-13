@@ -81,7 +81,6 @@ fn deflate_with_miniz(data: &[u8]) -> Vec<u8> {
 /// Compresses all of `input` into `out` in one stream, with a fresh `c`.
 fn compress_vec(c: &mut Compress, input: &[u8], out: &mut Vec<u8>) {
     out.clear();
-    out.reserve(input.len() + input.len() / 100 + 1024);
     loop {
         let st = c
             .compress_vec(&input[c.total_in() as usize..], out, FlushCompress::Finish)
@@ -97,10 +96,12 @@ fn large(files: &[Vec<u8>]) {
     const ROUNDS: usize = 3;
     let total: usize = files.iter().map(Vec::len).sum();
     let deflated: Vec<Vec<u8>> = files.iter().map(|f| deflate_with_miniz(f)).collect();
-    // An output buffer big enough for any file, allocated and touched once, so
-    // that the timed rounds don't measure page faults.
-    let largest = files.iter().map(Vec::len).max().unwrap();
-    let mut out = vec![0; largest + largest / 100 + 1024];
+    // Initialize one buffer per file before timing. The *_vec APIs
+    // can zero-fill the entire spare capacity on each call.
+    let mut outputs: Vec<_> = files
+        .iter()
+        .map(|f| vec![0; f.len() + f.len() / 100 + 1024])
+        .collect();
 
     println!("{total} bytes in {} files", files.len());
     println!("{:<48} {:>8} {:>12}", "case", "MB/s", "compressed");
@@ -114,12 +115,9 @@ fn large(files: &[Vec<u8>]) {
         let (t, size) = best(ROUNDS, || {
             files
                 .iter()
-                .map(|f| {
-                    compress_vec(
-                        &mut Compress::new(Compression::new(level), false),
-                        f,
-                        &mut out,
-                    );
+                .zip(&mut outputs)
+                .map(|(f, out)| {
+                    compress_vec(&mut Compress::new(Compression::new(level), false), f, out);
                     out.len()
                 })
                 .sum::<usize>()
@@ -146,10 +144,10 @@ fn large(files: &[Vec<u8>]) {
     );
 
     let (t, ()) = best(ROUNDS, || {
-        for (f, z) in files.iter().zip(&deflated) {
+        for ((f, z), out) in files.iter().zip(&deflated).zip(&mut outputs) {
             let mut d = Decompress::new(false);
             out.clear();
-            let st = d.decompress_vec(z, &mut out, FlushDecompress::Finish);
+            let st = d.decompress_vec(z, out, FlushDecompress::Finish);
             assert_eq!(st.unwrap(), Status::StreamEnd);
             assert_eq!(out.len(), f.len());
         }
