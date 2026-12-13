@@ -10,9 +10,9 @@
 //!
 //! `large` compresses and decompresses each whole file, and reports MB/s of
 //! uncompressed data. `small` cuts the files into pieces of 64 B to 64 KiB
-//! and reports the time per stream, with a fresh `Compress`/`Decompress` for
-//! each piece or one reused with `reset`. Every case reports its best of a
-//! few rounds.
+//! and reports the time per stream for sizes with complete pieces. It measures
+//! a fresh `Compress`/`Decompress` for each piece and one reused with `reset`.
+//! Every case reports its best of a few rounds.
 //!
 //! The decompression cases decode streams compressed by miniz_oxide at
 //! level 6, so that every backend decodes the same bytes.
@@ -24,11 +24,11 @@ use std::time::{Duration, Instant};
 
 fn main() {
     const USAGE: &str = "usage: cargo bench --bench backends -- <corpus dir> [large|small]";
-    // `cargo bench` passes `--bench`.
-    let args: Vec<String> = std::env::args()
-        .skip(1)
-        .filter(|a| a != "--bench")
-        .collect();
+    // `cargo bench` appends `--bench` after any user arguments.
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.pop().as_deref() != Some("--bench") {
+        return;
+    }
     let Some(dir) = args.first() else {
         // Nothing to run, so a plain `cargo bench` succeeds.
         eprintln!("{}", USAGE);
@@ -194,6 +194,9 @@ fn small(files: &[Vec<u8>]) {
                 f.chunks_exact(size).step_by(step).take(per_file)
             })
             .collect();
+        if pieces.is_empty() {
+            continue;
+        }
         let deflated: Vec<Vec<u8>> = pieces.iter().map(|p| deflate_with_miniz(p)).collect();
         let report = |case: &str, t: Duration, size_out: Option<usize>| {
             let ns = t.as_nanos() as f64 / pieces.len() as f64;
