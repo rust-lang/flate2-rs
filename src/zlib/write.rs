@@ -283,7 +283,7 @@ impl<W: Write> ZlibDecoder<W> {
     /// errors which occur will be returned from this function.
     pub fn reset(&mut self, w: W) -> io::Result<W> {
         self.inner.drain()?;
-        self.inner.data = Decompress::new(true);
+        self.inner.data.reset(true);
         Ok(self.inner.replace(w))
     }
 
@@ -398,5 +398,40 @@ mod tests {
         let actual = String::from_utf8(writer).expect("String parsing error");
         assert_eq!(actual, STR);
         assert_eq!(&compressed[consumed_bytes..], b"x");
+    }
+
+    #[cfg(feature = "any_zlib")]
+    #[test]
+    fn reset_preserves_gzip_configuration() {
+        let compressed = {
+            let mut e = crate::write::GzEncoder::new(Vec::new(), Compression::default());
+            e.write_all(STR.as_ref()).unwrap();
+            e.finish().unwrap()
+        };
+
+        let decompress = Decompress::new_gzip(15);
+        let mut decoder = ZlibDecoder::new_with_decompress(Vec::new(), decompress);
+        decoder.write_all(&compressed).unwrap();
+        assert_eq!(decoder.reset(Vec::new()).unwrap(), STR.as_bytes());
+
+        decoder
+            .write_all(&compressed)
+            .expect("reset must preserve the gzip wrapper selected at construction");
+        assert_eq!(decoder.finish().unwrap(), STR.as_bytes());
+    }
+
+    #[cfg(feature = "any_zlib")]
+    #[test]
+    fn reset_preserves_window_bits() {
+        // A valid zlib header declaring a 32 KiB (15-bit) window: CMF 0x78, FLG 0x9c.
+        let header_15_bit_window = [0x78, 0x9c];
+
+        let decompress = Decompress::new_with_window_bits(true, 9);
+        let mut decoder = ZlibDecoder::new_with_decompress(Vec::new(), decompress);
+        decoder.reset(Vec::new()).unwrap();
+
+        decoder
+            .write_all(&header_15_bit_window)
+            .expect_err("reset must preserve the window size selected at construction");
     }
 }
