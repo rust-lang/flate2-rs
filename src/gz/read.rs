@@ -390,7 +390,9 @@ mod tests {
 
         // this is unused except for the buffering
         let mut decoder = GzDecoder::new(r);
-        let mut out = Vec::with_capacity(7);
+        // A zero-length buffer would be an empty read, which must not
+        // advance header parsing; use a real buffer to observe WouldBlock.
+        let mut out = [0; 7];
         match decoder.read(&mut out) {
             Err(e) => {
                 assert_eq!(e.kind(), ErrorKind::WouldBlock);
