@@ -169,7 +169,6 @@ impl<W: Write> Write for GzEncoder<W> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        assert_eq!(self.crc_bytes_written, 0);
         self.write_header()?;
         self.inner.flush()
     }
