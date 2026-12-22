@@ -362,9 +362,11 @@ impl Compress {
 
     /// Similar to [`Self::compress`] but accepts uninitialized buffer.
     ///
-    /// If you want to avoid the overhead of zero initializing the
-    /// buffer and you don't want to use a [`Vec`], then please use
-    /// this API.
+    /// This can avoid the overhead of zero-initializing the output buffer,
+    /// depending on the selected backend. The `miniz_oxide` (current default)
+    /// and `sirocco` backends zero-initialize the entire buffer on each call.
+    /// For these backends, use [`Self::compress`] if you already have
+    /// an initialized buffer.
     pub fn compress_uninit(
         &mut self,
         input: &[u8],
@@ -501,9 +503,11 @@ impl Decompress {
 
     /// Similar to [`Self::decompress`] but accepts uninitialized buffer
     ///
-    /// If you want to avoid the overhead of zero initializing the
-    /// buffer and you don't want to use a [`Vec`], then please use
-    /// this API.
+    /// This can avoid the overhead of zero-initializing the output buffer,
+    /// depending on the selected backend. The `miniz_oxide` (current default)
+    /// and `sirocco` backends zero-initialize the entire buffer on each call.
+    /// For these backends, use [`Self::decompress`] if you already have
+    /// an initialized buffer.
     pub fn decompress_uninit(
         &mut self,
         input: &[u8],
