@@ -69,10 +69,31 @@ fn main() {
 
 The default `miniz_oxide` backend has the advantage of only using safe Rust.
 
+### blood-deflate
+
+`blood-deflate` is a faster alternative to `miniz_oxide`, also in safe Rust.
+Select it like this:
+
+```toml
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["blood-deflate", "runtime_detection"] }
+```
+
+Every other backend takes precedence over it, so it has no effect if another
+crate in your build leaves flate2's default features on. Run
+`cargo tree -e features -i flate2` to see which crates do.
+
+Like `miniz_oxide`, this backend uses a 32 KiB window and does not support
+setting a preset dictionary. `DecompressError::needs_dictionary` reports
+the dictionary ID requested by a zlib stream.
+
+### Runtime detection
+
 Since version 1.1.10, the default `runtime_detection` feature enables runtime CPU
 feature detection on supported architectures. Setting `default-features = false`
 also disables it, so the examples below explicitly enable it to preserve performance.
-It enables `std` support in `zlib-rs` and `crc32fast` when those dependencies are used.
+It enables `std` support in `zlib-rs`, `sirocco`, `blood-deflate` and `crc32fast`
+when those dependencies are used.
 For `no_std` builds, omit `runtime_detection`; CPU optimizations in those Rust
 dependencies then depend on features enabled at compile time, which can result in
 slower compression or decompression.

@@ -29,6 +29,9 @@
 //! * `sirocco` - this implementation uses the `sirocco` crate, a pure Rust DEFLATE
 //!   implementation in the style of libdeflate.
 //!
+//! * `blood-deflate` - this implementation uses the `blood-deflate` crate, a DEFLATE
+//!   implementation in safe Rust.
+//!
 //! Several backends implemented in C are also available.
 //! These are useful in case you are already using a specific C implementation
 //! and need the result of compression to be bit-identical.
@@ -49,9 +52,11 @@
 //! become active if multiple are selected.
 //!
 //! * zlib-ng
+//! * other C zlib backends
 //! * zlib-rs
 //! * miniz_oxide
 //! * sirocco
+//! * blood-deflate
 //!
 //! # Organization
 //!
