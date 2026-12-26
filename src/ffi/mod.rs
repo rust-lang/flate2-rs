@@ -94,21 +94,21 @@ mod sirocco;
 ))]
 pub use self::sirocco::*;
 
-// Use blood-deflate only when it is the only backend selected.
+// Use ferroflate only when it is the only backend selected.
 #[cfg(all(
     not(any(feature = "any_zlib", feature = "miniz_oxide", feature = "sirocco")),
-    feature = "blood-deflate"
+    feature = "ferroflate"
 ))]
-mod blood;
+mod ferroflate;
 #[cfg(all(
     not(any(feature = "any_zlib", feature = "miniz_oxide", feature = "sirocco")),
-    feature = "blood-deflate"
+    feature = "ferroflate"
 ))]
-pub use self::blood::*;
+pub use self::ferroflate::*;
 
 // If no backend is enabled, fail fast with a clear error message.
 #[cfg(not(feature = "any_impl"))]
-compile_error!("No compression backend selected; enable one of `zlib`, `zlib-ng`, `zlib-rs`, `sirocco`, `blood-deflate`, or the default `rust_backend` feature.");
+compile_error!("No compression backend selected; enable one of `zlib`, `zlib-ng`, `zlib-rs`, `sirocco`, `ferroflate`, or the default `rust_backend` feature.");
 
 impl core::fmt::Debug for ErrorMessage {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {

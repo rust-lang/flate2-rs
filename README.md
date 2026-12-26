@@ -69,14 +69,14 @@ fn main() {
 
 The default `miniz_oxide` backend has the advantage of only using safe Rust.
 
-### blood-deflate
+### ferroflate
 
-`blood-deflate` is a faster alternative to `miniz_oxide`, also in safe Rust.
+`ferroflate` is a faster alternative to `miniz_oxide`, also in safe Rust.
 Select it like this:
 
 ```toml
 [dependencies]
-flate2 = { version = "1", default-features = false, features = ["blood-deflate", "runtime_detection"] }
+flate2 = { version = "1", default-features = false, features = ["ferroflate", "runtime_detection"] }
 ```
 
 Every other backend takes precedence over it, so it has no effect if another
@@ -92,7 +92,7 @@ the dictionary ID requested by a zlib stream.
 Since version 1.1.10, the default `runtime_detection` feature enables runtime CPU
 feature detection on supported architectures. Setting `default-features = false`
 also disables it, so the examples below explicitly enable it to preserve performance.
-It enables `std` support in `zlib-rs`, `sirocco`, `blood-deflate` and `crc32fast`
+It enables `std` support in `zlib-rs`, `sirocco`, `ferroflate` and `crc32fast`
 when those dependencies are used.
 For `no_std` builds, omit `runtime_detection`; CPU optimizations in those Rust
 dependencies then depend on features enabled at compile time, which can result in

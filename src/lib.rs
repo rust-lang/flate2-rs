@@ -29,7 +29,7 @@
 //! * `sirocco` - this implementation uses the `sirocco` crate, a pure Rust DEFLATE
 //!   implementation in the style of libdeflate.
 //!
-//! * `blood-deflate` - this implementation uses the `blood-deflate` crate, a DEFLATE
+//! * `ferroflate` - this implementation uses the `ferroflate` crate, a DEFLATE
 //!   implementation in safe Rust.
 //!
 //! Several backends implemented in C are also available.
@@ -56,7 +56,7 @@
 //! * zlib-rs
 //! * miniz_oxide
 //! * sirocco
-//! * blood-deflate
+//! * ferroflate
 //!
 //! # Organization
 //!

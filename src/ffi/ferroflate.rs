@@ -1,9 +1,9 @@
-//! Adapt the `blood-deflate` streaming codecs to flate2's slice API.
+//! Adapt the `ferroflate` streaming codecs to flate2's slice API.
 
 use super::*;
 use crate::mem;
-use blood_deflate::inflate::{Error, Inflater};
-use blood_deflate::{Encoder, Flush};
+use ::ferroflate::inflate::{Error, Inflater};
+use ::ferroflate::{Encoder, Flush};
 use core::fmt;
 
 pub const MZ_NO_FLUSH: isize = 0;

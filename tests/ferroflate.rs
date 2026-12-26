@@ -1,6 +1,6 @@
 #![cfg(all(
     not(any(feature = "any_zlib", feature = "miniz_oxide", feature = "sirocco")),
-    feature = "blood-deflate"
+    feature = "ferroflate"
 ))]
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};

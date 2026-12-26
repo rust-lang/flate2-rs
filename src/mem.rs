@@ -734,11 +734,7 @@ mod tests {
 
     #[cfg(all(
         not(feature = "any_zlib"),
-        any(
-            feature = "blood-deflate",
-            feature = "miniz_oxide",
-            feature = "sirocco"
-        )
+        any(feature = "ferroflate", feature = "miniz_oxide", feature = "sirocco")
     ))]
     #[test]
     fn reset_clears_dictionary() {
