@@ -32,7 +32,14 @@ fn status(done: bool, progressed: bool) -> Status {
     }
 }
 
-pub struct Inflate(Inflater);
+pub struct Inflate {
+    decoder: Inflater,
+    /// How much of a large uninitialized output to clear at first.
+    room: usize,
+}
+
+/// The least to clear at once. More pieces cost more than clearing this.
+const ROOM: usize = 32 * 1024;
 
 impl fmt::Debug for Inflate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -45,22 +52,25 @@ impl fmt::Debug for Inflate {
 
 impl Backend for Inflate {
     fn total_in(&self) -> u64 {
-        self.0.total_in()
+        self.decoder.total_in()
     }
 
     fn total_out(&self) -> u64 {
-        self.0.total_out()
+        self.decoder.total_out()
     }
 
     fn can_read_without_input(&self) -> bool {
-        self.0.can_read_without_input()
+        self.decoder.can_read_without_input()
     }
 }
 
 impl InflateBackend for Inflate {
     fn make(zlib_header: bool, _window_bits: u8) -> Self {
         // Match miniz and zlib for legacy streams that understate CINFO.
-        Self(Inflater::new_compatible(zlib_header))
+        Self {
+            decoder: Inflater::new_compatible(zlib_header),
+            room: ROOM,
+        }
     }
 
     fn decompress(
@@ -72,15 +82,54 @@ impl InflateBackend for Inflate {
         // A short stream, even on Finish, is not a malformed stream. zio
         // reports UnexpectedEof when no further progress is possible.
         let before = (self.total_in(), self.total_out());
-        match self.0.decompress(input, output) {
-            Ok(done) => Ok(status(done, before != (self.total_in(), self.total_out()))),
-            Err(Error::NeedDict(id)) => mem::decompress_need_dict(id),
-            Err(error) => mem::decompress_failed(ErrorMessage(error.message())),
+        let result = self.decoder.decompress(input, output);
+        verdict(result, before != (self.total_in(), self.total_out()))
+    }
+
+    fn decompress_uninit(
+        &mut self,
+        mut input: &[u8],
+        mut output: &mut [MaybeUninit<u8>],
+        _flush: FlushDecompress,
+    ) -> Result<Status, DecompressError> {
+        // Callers may offer far more room than the input fills. Clear only what
+        // it is likely to fill, and go on with more if it does.
+        let mut room = self.room.max(input.len().saturating_mul(4));
+        let before = (self.total_in(), self.total_out());
+        loop {
+            let piece = room.min(output.len());
+            let start = (self.total_in(), self.total_out());
+            let result = self
+                .decoder
+                .decompress(input, initialize_buffer(&mut output[..piece]));
+            let read = (self.total_in() - start.0) as usize;
+            let written = (self.total_out() - start.1) as usize;
+            if result != Ok(false) || written < piece || piece == output.len() {
+                // Each piece costs time, so let the next call like this one
+                // need only one.
+                self.room = if written < room / 4 {
+                    (room / 2).max(ROOM)
+                } else {
+                    room
+                };
+                return verdict(result, before != (self.total_in(), self.total_out()));
+            }
+            input = &input[read..];
+            output = &mut output[written..];
+            room = room.saturating_mul(4);
         }
     }
 
     fn reset(&mut self, zlib_header: bool) {
-        self.0.reset(zlib_header);
+        self.decoder.reset(zlib_header);
+    }
+}
+
+fn verdict(result: Result<bool, Error>, progress: bool) -> Result<Status, DecompressError> {
+    match result {
+        Ok(done) => Ok(status(done, progress)),
+        Err(Error::NeedDict(id)) => mem::decompress_need_dict(id),
+        Err(error) => mem::decompress_failed(ErrorMessage(error.message())),
     }
 }
 

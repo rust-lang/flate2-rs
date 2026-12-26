@@ -204,3 +204,87 @@ fn large_incompressible_stream_makes_progress_before_eof() {
     }
     assert_eq!(inflate::decompress_to_vec_zlib(&out).unwrap(), data);
 }
+
+/// Decode through uninitialized buffers of these sizes in turn, twice.
+fn decode_uninit(encoded: &[u8], text: &[u8], input: usize, rooms: &[usize]) {
+    let mut d = Decompress::new(true);
+    for _ in 0..2 {
+        d.reset(true);
+        let mut decoded = Vec::new();
+        for room in rooms.iter().cycle() {
+            let from = d.total_in() as usize;
+            let to = encoded.len().min(from.saturating_add(input));
+            let mut out = Vec::with_capacity(room + 1);
+            out.push(b'!');
+            let status = d
+                .decompress_vec(&encoded[from..to], &mut out, FlushDecompress::None)
+                .unwrap();
+            assert_eq!(out[0], b'!');
+            decoded.extend_from_slice(&out[1..]);
+            assert_eq!(decoded.len(), d.total_out() as usize);
+            if status == Status::StreamEnd {
+                break;
+            }
+            assert_eq!(status, Status::Ok);
+        }
+        assert!(decoded == text);
+        assert_eq!(d.total_in() as usize, encoded.len());
+    }
+}
+
+#[test]
+fn uninitialized_output_of_any_size() {
+    let good = include_bytes!("good-file.txt");
+    // Ends exactly where a cleared piece does, or next to it.
+    let ends = [32 << 10, 160 << 10, 672 << 10];
+    for text in ends
+        .iter()
+        .flat_map(|&end| [end - 1, end, end + 1])
+        .map(|end| vec![b'a'; end])
+        .chain([good.to_vec(), good.repeat(9)])
+    {
+        let encoded = deflate::compress_to_vec_zlib(&text, 6);
+        for input in [100, 2048, usize::MAX] {
+            for rooms in [
+                &[text.len()][..],
+                &[1 << 20],
+                &[1, 128 << 10],
+                &[1 << 20, 1000, 100_000],
+                &[32 << 10, (32 << 10) + 1, 65_535],
+            ] {
+                decode_uninit(&encoded, &text, input, rooms);
+            }
+        }
+    }
+}
+
+#[test]
+fn uninitialized_output_keeps_what_came_before_an_error() {
+    let text = vec![b'a'; 500_000];
+    let mut encoded = deflate::compress_to_vec_zlib(&text, 6);
+    *encoded.last_mut().unwrap() ^= 1;
+    let mut d = Decompress::new(true);
+    let mut out = Vec::with_capacity(1 << 20);
+    assert!(d
+        .decompress_vec(&encoded, &mut out, FlushDecompress::Finish)
+        .is_err());
+    assert!(out == text);
+
+    // All input is taken, but the stream has not ended.
+    d.reset(true);
+    out.clear();
+    let cut = &encoded[..encoded.len() - 1];
+    let mut decode = |input: &[u8], out: &mut Vec<u8>| {
+        d.decompress_vec(input, out, FlushDecompress::Finish)
+            .unwrap()
+    };
+    assert_eq!(decode(cut, &mut out), Status::Ok);
+    assert!(out == text);
+    assert_eq!(decode(&[], &mut out), Status::BufError);
+
+    let mut d = Decompress::new(true);
+    let e = d
+        .decompress_vec(&[0x78, 0x20, 1, 2, 3, 4], &mut out, FlushDecompress::None)
+        .unwrap_err();
+    assert_eq!(e.needs_dictionary(), Some(0x01020304));
+}
