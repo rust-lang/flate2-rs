@@ -19,6 +19,7 @@ and raw deflate streams.
 exclude = [".*"]
 
 [dependencies]
+ferroflate = { version = "0.2.1", optional = true, default-features = false }
 libz-sys = { version = "1.1.20", optional = true, default-features = false }
 libz-ng-sys = { version = "1.1.16", optional = true }
 zlib-rs = { version = "0.6.7", optional = true, default-features = false, features = ["rust-allocator"] }
@@ -47,12 +48,12 @@ harness = false
 default = ["rust_backend", "runtime_detection"]
 
 ## Allows runtime feature detection on supported CPU architectures.
-runtime_detection = ["zlib-rs?/std", "sirocco?/std", "crc32fast?/std"]
+runtime_detection = ["zlib-rs?/std", "sirocco?/std", "ferroflate?/std", "crc32fast?/std"]
 
 #! ### User-Facing Backend Features
 #! Choose one of these features to select the compression backend.
 #! Only one backend should be enabled at a time, or else one will see an unstable order which is currently
-#! `zlib-ng`, `zlib-rs`, `miniz_oxide`, `sirocco` and which may change at any time.
+#! `zlib-ng`, other C zlib backends, `zlib-rs`, `miniz_oxide`, `sirocco`, `ferroflate` and which may change at any time.
 
 ## Use the pure Rust `miniz_oxide` backend (default).
 ## This implementation uses only safe Rust code and doesn't require a C compiler.
@@ -65,6 +66,10 @@ rust_backend = ["miniz_oxide", "any_impl"]
 ## This is the fastest backend overall, providing excellent performance with some `unsafe` code.
 ## It does not require a C compiler but uses `unsafe` Rust for optimization.
 zlib-rs = ["any_zlib", "dep:zlib-rs"] # zlib-rs uses its own crc32 implementation.
+
+## Use the safe Rust `ferroflate` backend.
+## Only takes effect when no other backend is enabled, so turn off the default features.
+ferroflate = ["any_impl", "dep:ferroflate", "dep:crc32fast"]
 
 ## Use the pure Rust `miniz_oxide` backend.
 miniz_oxide = ["any_impl", "dep:miniz_oxide", "dep:crc32fast"]
