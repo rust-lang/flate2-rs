@@ -5,7 +5,64 @@
 
 use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use miniz_oxide::{deflate, inflate};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+
+struct OpenStream<'a>(Option<&'a [u8]>);
+
+impl Read for OpenStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match &mut self.0 {
+            Some([]) => Err(io::ErrorKind::WouldBlock.into()),
+            Some(input) => input.read(buf),
+            None => Ok(0),
+        }
+    }
+}
+
+#[test]
+fn read_decoder_finishes_before_refill() {
+    let input = include_bytes!("good-file.txt").repeat(4);
+    let compressed = deflate::compress_to_vec_zlib(&input, 6);
+    let mut decoder = flate2::read::ZlibDecoder::new(OpenStream(Some(&compressed)));
+    let mut decoded = vec![0; input.len()];
+    for chunk in decoded.chunks_mut(257) {
+        decoder.read_exact(chunk).unwrap();
+    }
+    assert_eq!(decoded, input);
+    assert_eq!(decoder.read(&mut [0]).unwrap(), 0);
+}
+
+#[test]
+fn read_encoder_drains_pending_output_before_refill() {
+    // Fill one input chunk and measure what is ready without finishing the stream.
+    let input = vec![b'a'; 512 * 1024];
+    let mut ready = Vec::with_capacity(input.len() + 1024);
+    Compress::new(Compression::none(), true)
+        .compress_vec(&input, &mut ready, FlushCompress::None)
+        .unwrap();
+
+    let mut encoder = flate2::read::ZlibEncoder::new(OpenStream(Some(&input)), Compression::none());
+    let mut compressed = Vec::new();
+    let mut buf = [0; 257];
+    assert!(ready.len() > buf.len());
+    loop {
+        match encoder.read(&mut buf) {
+            Ok(n) => {
+                assert_ne!(n, 0, "the source is still open");
+                compressed.extend_from_slice(&buf[..n]);
+            }
+            Err(e) => {
+                assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+                break;
+            }
+        }
+    }
+    assert_eq!(compressed, ready);
+
+    encoder.get_mut().0 = None;
+    encoder.read_to_end(&mut compressed).unwrap();
+    assert_eq!(inflate::decompress_to_vec_zlib(&compressed).unwrap(), input);
+}
 
 #[test]
 fn empty_destination_does_not_commit_finish() {
