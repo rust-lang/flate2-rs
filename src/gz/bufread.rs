@@ -303,25 +303,27 @@ impl<R> GzDecoder<R> {
 
 impl<R: BufRead> Read for GzDecoder<R> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+        // An empty read must not advance the state machine: parsing a
+        // deferred header, validating the footer, or reporting a stored
+        // header error would consume input (or lose the error) as a side
+        // effect of a read that cannot return any data.
+        if into.is_empty() {
+            return Ok(0);
+        }
         loop {
             match &mut self.state {
                 GzState::Header(parser) => {
                     parser.parse(self.reader.get_mut().get_mut())?;
                     self.state = GzState::Body(GzHeader::from(mem::take(parser)));
                 }
-                GzState::Body(header) => {
-                    if into.is_empty() {
-                        return Ok(0);
+                GzState::Body(header) => match self.reader.read(into)? {
+                    0 => {
+                        self.state = GzState::Finished(mem::take(header), 0, [0; 8]);
                     }
-                    match self.reader.read(into)? {
-                        0 => {
-                            self.state = GzState::Finished(mem::take(header), 0, [0; 8]);
-                        }
-                        n => {
-                            return Ok(n);
-                        }
+                    n => {
+                        return Ok(n);
                     }
-                }
+                },
                 GzState::Finished(header, pos, buf) => {
                     if *pos < buf.len() {
                         *pos += read_into(self.reader.get_mut().get_mut(), &mut buf[*pos..])?;
