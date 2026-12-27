@@ -29,6 +29,10 @@ pub const MZ_DEFAULT_WINDOW_BITS: core::ffi::c_int = 15;
 const MAX_BUF: usize = 256 << 10;
 /// Where the buffers start, so small streams stay small.
 const MIN_BUF: usize = 16 << 10;
+/// The most output a stream's first call decodes without the window.
+const MAX_START: usize = MAX_BUF / 2;
+/// Room enough for that, however much input there is.
+const ROOMY: usize = 32 << 10;
 
 #[derive(Clone)]
 pub struct ErrorMessage(&'static str);
@@ -140,6 +144,30 @@ impl Inflate {
             }
         }
     }
+
+    /// Decodes the start of a stream straight into `output`. Small streams
+    /// mostly end there and never need the window, which otherwise gets a copy
+    /// to carry on from. Returns the input consumed and the output written, or
+    /// `None` (with nothing changed) for bad data, to report it the slow way.
+    fn start(&mut self, input: &[u8], output: &mut [u8]) -> Option<(usize, usize)> {
+        let room = output.len().min(MAX_START);
+        let Ok(p) = self.dec.decompress(input, &mut output[..room], false) else {
+            self.dec.reset();
+            return None;
+        };
+        let (consumed, written) = (p.consumed, p.output.len());
+        self.done = p.done;
+        if !p.done {
+            while self.window.len() <= written {
+                grow(&mut self.window);
+            }
+            self.window[..written].copy_from_slice(&output[..written]);
+            self.pos = written;
+            self.pending = written;
+        }
+        self.capture_header(&input[..consumed]);
+        Some((consumed, written))
+    }
 }
 
 impl InflateBackend for Inflate {
@@ -178,6 +206,12 @@ impl InflateBackend for Inflate {
         }
 
         let (mut in_pos, mut out_pos) = (0, 0);
+        // With little room for this much input, the stream would have to stop
+        // there and carry on in the window, so decode into that from the start.
+        let roomy = output.len() >= ROOMY.min(input.len().saturating_mul(2));
+        if self.dec.total_in() == 0 && !self.done && !input.is_empty() && roomy {
+            (in_pos, out_pos) = self.start(input, output).unwrap_or((0, 0));
+        }
         let failure = loop {
             // Hand out what's decoded first.
             let n = (self.pos - self.pending).min(output.len() - out_pos);
@@ -433,15 +467,20 @@ impl Backend for Deflate {
 
 #[cfg(test)]
 mod tests {
-    use super::MIN_BUF;
+    use super::{MAX_BUF, MAX_START, MIN_BUF};
     use crate::io::Write;
-    use crate::{write::ZlibEncoder, Compression, Decompress, FlushDecompress};
+    use crate::{write::ZlibEncoder, Compression, Decompress, FlushDecompress, Status};
     use alloc::vec::Vec;
 
     #[test]
     fn checksum_error_preserves_decompression_progress() {
         let large = vec![b'a'; 3 * MIN_BUF];
-        for (input, capacity) in [(&b"hello"[..], 5), (b"hello", 2), (&large, large.len())] {
+        for (input, capacity) in [
+            (&b"hello"[..], 5),
+            (b"hello", 2),
+            (b"hello", 32),
+            (&large, large.len()),
+        ] {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
             encoder.write_all(input).unwrap();
             let mut compressed = encoder.finish().unwrap();
@@ -459,8 +498,49 @@ mod tests {
                     Some("checksum mismatch in compressed data")
                 );
                 assert_eq!(decoder.total_in(), compressed.len() as u64);
-                assert_eq!(decoder.total_out(), capacity as u64);
-                assert_eq!(output, input[..capacity]);
+                assert_eq!(decoder.total_out(), capacity.min(input.len()) as u64);
+                assert_eq!(output, input[..capacity.min(input.len())]);
+            }
+        }
+    }
+
+    /// Streams that end before, at and after the points where decoding moves
+    /// from the caller's buffer to the window.
+    #[test]
+    fn decompresses_across_buffer_boundaries() {
+        for len in [
+            0,
+            1,
+            511,
+            513,
+            MIN_BUF,
+            2 * MIN_BUF + 1,
+            MAX_START,
+            MAX_START + 1,
+            2 * MAX_BUF,
+        ] {
+            let input: Vec<u8> = (0..len as u64).map(|i| ((i * i) >> 9) as u8).collect();
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&input).unwrap();
+            let compressed = encoder.finish().unwrap();
+
+            for capacity in [700, 2 * MIN_BUF, MAX_START, len + 1] {
+                for flush in [FlushDecompress::None, FlushDecompress::Finish] {
+                    let mut decoder = Decompress::new(true);
+                    let mut output: Vec<u8> = Vec::new();
+                    loop {
+                        let mut chunk = Vec::with_capacity(capacity);
+                        let rest = &compressed[decoder.total_in() as usize..];
+                        let status = decoder.decompress_vec(rest, &mut chunk, flush).unwrap();
+                        output.extend(&chunk);
+                        if status == Status::StreamEnd {
+                            break;
+                        }
+                        assert_eq!(chunk.len(), capacity);
+                    }
+                    assert_eq!(decoder.total_in(), compressed.len() as u64);
+                    assert!(output == input, "{} bytes in {}s", len, capacity);
+                }
             }
         }
     }
