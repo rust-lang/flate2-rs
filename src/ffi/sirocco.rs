@@ -33,6 +33,8 @@ const MIN_BUF: usize = 16 << 10;
 const MAX_START: usize = MAX_BUF / 2;
 /// Room enough for that, however much input there is.
 const ROOMY: usize = 32 << 10;
+/// The least of an uninitialized output to clear at first.
+const MIN_CLEAR: usize = 512;
 
 #[derive(Clone)]
 pub struct ErrorMessage(&'static str);
@@ -279,6 +281,35 @@ impl InflateBackend for Inflate {
             Ok(Status::BufError)
         } else {
             Ok(Status::Ok)
+        }
+    }
+
+    fn decompress_uninit(
+        &mut self,
+        input: &[u8],
+        output: &mut [MaybeUninit<u8>],
+        flush: FlushDecompress,
+    ) -> Result<Status, DecompressError> {
+        // The output can be far larger than what a small stream decodes to, so
+        // clear only what it likely needs, and the rest if it doesn't end there.
+        // `Finish` starts over if it runs out of room, so give it everything.
+        let piece = input.len().saturating_mul(8).max(MIN_CLEAR);
+        let fresh = self.dec.total_in() == 0 && !self.done && self.failed.is_none();
+        if !fresh || input.is_empty() || flush == FlushDecompress::Finish || piece >= output.len() {
+            return self.decompress(input, initialize_buffer(output), flush);
+        }
+        let (read, written) = self
+            .start(input, initialize_buffer(&mut output[..piece]))
+            .unwrap_or((0, 0));
+        self.total_in = self.dec.total_in();
+        self.total_out += written as u64;
+        if self.done {
+            return Ok(Status::StreamEnd);
+        }
+        let rest = initialize_buffer(&mut output[written..]);
+        match self.decompress(&input[read..], rest, flush)? {
+            Status::BufError if read != 0 => Ok(Status::Ok),
+            status => Ok(status),
         }
     }
 
