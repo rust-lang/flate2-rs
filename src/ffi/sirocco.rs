@@ -128,8 +128,7 @@ impl Inflate {
     }
 
     /// Decodes a whole stream straight into `output`, skipping the window,
-    /// when this call has all of it. Returns false (with nothing changed)
-    /// when it doesn't fit or isn't all there.
+    /// when this call has all of it. Resets the decoder if it cannot finish.
     fn try_whole(&mut self, input: &[u8], output: &mut [u8]) -> bool {
         match self.dec.decompress(input, output, true) {
             Ok(p) if p.done => {
@@ -138,8 +137,7 @@ impl Inflate {
                 self.done = true;
                 true
             }
-            // Out of room or input, or bad data: start over the slow way,
-            // which reports errors and partial progress as zlib does.
+            // The window path reports errors and partial progress as zlib does.
             _ => {
                 self.dec.reset();
                 false
@@ -149,8 +147,8 @@ impl Inflate {
 
     /// Decodes the start of a stream straight into `output`. Small streams
     /// mostly end there and never need the window, which otherwise gets a copy
-    /// to carry on from. Returns the input consumed and the output written, or
-    /// `None` (with nothing changed) for bad data, to report it the slow way.
+    /// to carry on from. Returns the input consumed and the output written.
+    /// On bad data, resets the decoder and returns `None`.
     fn start(&mut self, input: &[u8], output: &mut [u8]) -> Option<(usize, usize)> {
         let room = output.len().min(MAX_START);
         let Ok(p) = self.dec.decompress(input, &mut output[..room], false) else {
@@ -170,50 +168,14 @@ impl Inflate {
         self.capture_header(&input[..consumed]);
         Some((consumed, written))
     }
-}
 
-impl InflateBackend for Inflate {
-    fn make(zlib_header: bool, _window_bits: u8) -> Self {
-        Inflate {
-            dec: Box::new(Decoder::new(format_from_bool(zlib_header))),
-            window: Vec::new(),
-            pending: 0,
-            pos: 0,
-            done: false,
-            failed: None,
-            header: [0; 6],
-            header_len: 0,
-            total_in: 0,
-            total_out: 0,
-        }
-    }
-
-    fn decompress(
+    fn decompress_with_window(
         &mut self,
         input: &[u8],
         output: &mut [u8],
-        flush: FlushDecompress,
+        mut in_pos: usize,
+        mut out_pos: usize,
     ) -> Result<Status, DecompressError> {
-        if let Some(e) = self.failed {
-            return mem::decompress_failed(ErrorMessage(message(e)));
-        }
-        if flush == FlushDecompress::Finish
-            && self.total_in == 0
-            && !self.done
-            && !input.is_empty()
-            && !output.is_empty()
-            && self.try_whole(input, output)
-        {
-            return Ok(Status::StreamEnd);
-        }
-
-        let (mut in_pos, mut out_pos) = (0, 0);
-        // With little room for this much input, the stream would have to stop
-        // there and carry on in the window, so decode into that from the start.
-        let roomy = output.len() >= ROOMY.min(input.len().saturating_mul(2));
-        if self.dec.total_in() == 0 && !self.done && !input.is_empty() && roomy {
-            (in_pos, out_pos) = self.start(input, output).unwrap_or((0, 0));
-        }
         let failure = loop {
             // Hand out what's decoded first.
             let n = (self.pos - self.pending).min(output.len() - out_pos);
@@ -283,6 +245,54 @@ impl InflateBackend for Inflate {
             Ok(Status::Ok)
         }
     }
+}
+
+impl InflateBackend for Inflate {
+    fn make(zlib_header: bool, _window_bits: u8) -> Self {
+        Inflate {
+            dec: Box::new(Decoder::new(format_from_bool(zlib_header))),
+            window: Vec::new(),
+            pending: 0,
+            pos: 0,
+            done: false,
+            failed: None,
+            header: [0; 6],
+            header_len: 0,
+            total_in: 0,
+            total_out: 0,
+        }
+    }
+
+    fn decompress(
+        &mut self,
+        input: &[u8],
+        output: &mut [u8],
+        flush: FlushDecompress,
+    ) -> Result<Status, DecompressError> {
+        if let Some(e) = self.failed {
+            return mem::decompress_failed(ErrorMessage(message(e)));
+        }
+        if flush == FlushDecompress::Finish
+            && self.total_in == 0
+            && !self.done
+            && !input.is_empty()
+            && !output.is_empty()
+        {
+            if self.try_whole(input, output) {
+                return Ok(Status::StreamEnd);
+            }
+            return self.decompress_with_window(input, output, 0, 0);
+        }
+
+        let (mut in_pos, mut out_pos) = (0, 0);
+        // With little room for this much input, the stream would have to stop
+        // there and carry on in the window, so decode into that from the start.
+        let roomy = output.len() >= ROOMY.min(input.len().saturating_mul(2));
+        if self.dec.total_in() == 0 && !self.done && !input.is_empty() && roomy {
+            (in_pos, out_pos) = self.start(input, output).unwrap_or((0, 0));
+        }
+        self.decompress_with_window(input, output, in_pos, out_pos)
+    }
 
     fn decompress_uninit(
         &mut self,
@@ -298,19 +308,19 @@ impl InflateBackend for Inflate {
         if !fresh || input.is_empty() || flush == FlushDecompress::Finish || piece >= output.len() {
             return self.decompress(input, initialize_buffer(output), flush);
         }
+        let piece = piece.min(MAX_START);
         let (read, written) = self
             .start(input, initialize_buffer(&mut output[..piece]))
             .unwrap_or((0, 0));
-        self.total_in = self.dec.total_in();
-        self.total_out += written as u64;
         if self.done {
+            self.total_in = self.dec.total_in();
+            self.total_out += written as u64;
             return Ok(Status::StreamEnd);
         }
-        let rest = initialize_buffer(&mut output[written..]);
-        match self.decompress(&input[read..], rest, flush)? {
-            Status::BufError if read != 0 => Ok(Status::Ok),
-            status => Ok(status),
-        }
+        initialize_buffer(&mut output[piece..]);
+        // SAFETY: Both the prefix and the suffix have been initialized.
+        let output = unsafe { &mut *(output as *mut [MaybeUninit<u8>] as *mut [u8]) };
+        self.decompress_with_window(input, output, read, written)
     }
 
     fn reset(&mut self, zlib_header: bool) {
@@ -510,6 +520,7 @@ mod tests {
             (&b"hello"[..], 5),
             (b"hello", 2),
             (b"hello", 32),
+            (b"hello", 1024),
             (&large, large.len()),
         ] {
             let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
