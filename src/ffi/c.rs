@@ -78,29 +78,17 @@ mod allocator {
 
     const ALIGN: usize = core::mem::align_of::<usize>();
 
-    fn align_up(size: usize, align: usize) -> usize {
-        (size + align - 1) & !(align - 1)
+    fn allocation_layout(items: uInt, item_size: uInt) -> Option<Layout> {
+        let payload = usize::try_from(items.checked_mul(item_size)?).ok()?;
+        let size = core::mem::size_of::<usize>().checked_add(payload)?;
+        Some(Layout::from_size_align(size, ALIGN).ok()?.pad_to_align())
     }
 
     pub extern "C" fn zalloc(_ptr: *mut c_void, items: uInt, item_size: uInt) -> *mut c_void {
-        // We need to multiply `items` and `item_size` to get the actual desired
-        // allocation size. Since `zfree` doesn't receive a size argument we
-        // also need to allocate space for a `usize` as a header so we can store
-        // how large the allocation is to deallocate later.
-        let size = match items
-            .checked_mul(item_size)
-            .and_then(|i| usize::try_from(i).ok())
-            .map(|size| align_up(size, ALIGN))
-            .and_then(|i| i.checked_add(core::mem::size_of::<usize>()))
-        {
-            Some(i) => i,
+        // zfree receives no size, so reserve a header before the payload.
+        let layout = match allocation_layout(items, item_size) {
+            Some(layout) => layout,
             None => return ptr::null_mut(),
-        };
-
-        // Make sure the `size` isn't too big to fail `Layout`'s restrictions
-        let layout = match Layout::from_size_align(size, ALIGN) {
-            Ok(layout) => layout,
-            Err(_) => return ptr::null_mut(),
         };
 
         unsafe {
@@ -110,7 +98,7 @@ mod allocator {
             if ptr.is_null() {
                 return ptr as *mut c_void;
             }
-            *ptr = size;
+            *ptr = layout.size();
             ptr.add(1) as *mut c_void
         }
     }
