@@ -244,6 +244,19 @@ impl<R: BufRead> GzDecoder<R> {
             Err(err) => GzState::Err(err),
         };
 
+        Self::with_state(r, state)
+    }
+
+    /// Creates a decoder without reading from `r`.
+    ///
+    /// Use this to set up several pipes before reading from any of them.
+    /// [`header`](Self::header) returns `None` until a read has parsed the
+    /// gzip header.
+    pub fn new_lazy(r: R) -> GzDecoder<R> {
+        Self::with_state(r, GzState::Header(GzHeaderParser::new()))
+    }
+
+    fn with_state(r: R, state: GzState) -> GzDecoder<R> {
         GzDecoder {
             state,
             reader: CrcReader::new(deflate::bufread::DeflateDecoder::new(r)),
@@ -423,6 +436,15 @@ impl<R: BufRead> MultiGzDecoder<R> {
     /// be decoded.
     pub fn new(r: R) -> MultiGzDecoder<R> {
         MultiGzDecoder(GzDecoder::new(r).multi(true))
+    }
+
+    /// Creates a decoder without reading from `r`.
+    ///
+    /// Use this to set up several pipes before reading from any of them.
+    /// [`header`](Self::header) returns `None` until a read has parsed the
+    /// first gzip header.
+    pub fn new_lazy(r: R) -> MultiGzDecoder<R> {
+        MultiGzDecoder(GzDecoder::new_lazy(r).multi(true))
     }
 }
 

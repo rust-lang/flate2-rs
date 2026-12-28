@@ -148,6 +148,17 @@ impl<R: Read> GzDecoder<R> {
             inner: bufread::GzDecoder::new(BufReader::new(r)),
         }
     }
+
+    /// Creates a decoder without reading from `r`.
+    ///
+    /// Use this to set up several pipes before reading from any of them.
+    /// [`header`](Self::header) returns `None` until a read has parsed the
+    /// gzip header.
+    pub fn new_lazy(r: R) -> GzDecoder<R> {
+        GzDecoder {
+            inner: bufread::GzDecoder::new_lazy(BufReader::new(r)),
+        }
+    }
 }
 
 impl<R> GzDecoder<R> {
@@ -272,6 +283,17 @@ impl<R: Read> MultiGzDecoder<R> {
     pub fn new(r: R) -> MultiGzDecoder<R> {
         MultiGzDecoder {
             inner: bufread::MultiGzDecoder::new(BufReader::new(r)),
+        }
+    }
+
+    /// Creates a decoder without reading from `r`.
+    ///
+    /// Use this to set up several pipes before reading from any of them.
+    /// [`header`](Self::header) returns `None` until a read has parsed the
+    /// first gzip header.
+    pub fn new_lazy(r: R) -> MultiGzDecoder<R> {
+        MultiGzDecoder {
+            inner: bufread::MultiGzDecoder::new_lazy(BufReader::new(r)),
         }
     }
 }
