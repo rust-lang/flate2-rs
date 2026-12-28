@@ -188,3 +188,53 @@ fn gzip_reads_header_separately() {
         }
     }
 }
+
+#[test]
+fn lazy_decoders_leave_input_untouched_until_read() {
+    use flate2::{bufread, read};
+
+    let reads = Cell::new(0);
+    let input = &include_bytes!("multi.gz")[..];
+    let source = |data, remaining| FailReads {
+        data,
+        remaining,
+        kind: io::ErrorKind::WouldBlock,
+        reads: &reads,
+    };
+    let mut single = read::GzDecoder::new_lazy(source(input, 1));
+    let mut multi = read::MultiGzDecoder::new_lazy(source(input, 1));
+    let mut buffered = bufread::GzDecoder::new_lazy(BufReader::new(source(input, 1)));
+    // Also pause partway through a header, after the first five bytes.
+    let (prefix, rest) = input.split_at(5);
+    let partial = source(prefix, 0).chain(source(rest, 1));
+    let mut buffered_multi = bufread::MultiGzDecoder::new_lazy(BufReader::new(partial));
+    assert_eq!(reads.get(), 0);
+    assert!(single.header().is_none());
+    assert!(buffered_multi.header().is_none());
+
+    fn check(decoder: &mut impl Read, expected: &[u8]) {
+        let mut out = Vec::new();
+        let err = decoder.read_to_end(&mut out).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        decoder.read_to_end(&mut out).unwrap();
+        assert_eq!(out, expected);
+    }
+
+    check(&mut single, b"first\n");
+    check(&mut buffered, b"first\n");
+    check(&mut multi, include_bytes!("multi.txt"));
+    check(&mut buffered_multi, include_bytes!("multi.txt"));
+    assert!(single.header().is_some());
+    assert!(buffered_multi.header().is_some());
+}
+
+#[test]
+fn gzip_header_is_still_available_immediately_with_new() {
+    use flate2::{bufread, read};
+
+    let input = &include_bytes!("multi.gz")[..];
+    assert!(read::GzDecoder::new(input).header().is_some());
+    assert!(read::MultiGzDecoder::new(input).header().is_some());
+    assert!(bufread::GzDecoder::new(input).header().is_some());
+    assert!(bufread::MultiGzDecoder::new(input).header().is_some());
+}
