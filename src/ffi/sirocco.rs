@@ -6,6 +6,8 @@
 //! decoding into its own window and copying out, and copying input into its
 //! own buffer before compressing from it.
 
+#![forbid(unsafe_code)]
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
@@ -169,18 +171,23 @@ impl Inflate {
         Some((consumed, written))
     }
 
-    fn decompress_with_window(
+    // Only the decoder needs initialized output. The window can be copied
+    // straight into either kind of caller buffer.
+    fn decompress_with_window<T>(
         &mut self,
         input: &[u8],
-        output: &mut [u8],
+        output: &mut [T],
         mut in_pos: usize,
         mut out_pos: usize,
+        copy: impl Fn(&mut [T], &[u8]),
     ) -> Result<Status, DecompressError> {
         let failure = loop {
             // Hand out what's decoded first.
             let n = (self.pos - self.pending).min(output.len() - out_pos);
-            output[out_pos..out_pos + n]
-                .copy_from_slice(&self.window[self.pending..self.pending + n]);
+            copy(
+                &mut output[out_pos..out_pos + n],
+                &self.window[self.pending..self.pending + n],
+            );
             self.pending += n;
             out_pos += n;
             // With the output full, carry on only while nothing is waiting in the
@@ -209,8 +216,10 @@ impl Inflate {
                     // A failing step can write to the window before reporting the error.
                     let written = (self.dec.total_out() - before_out) as usize;
                     let n = written.min(output.len() - out_pos);
-                    output[out_pos..out_pos + n]
-                        .copy_from_slice(&self.window[self.pos..self.pos + n]);
+                    copy(
+                        &mut output[out_pos..out_pos + n],
+                        &self.window[self.pos..self.pos + n],
+                    );
                     out_pos += n;
                     break Some(e);
                 }
@@ -281,7 +290,7 @@ impl InflateBackend for Inflate {
             if self.try_whole(input, output) {
                 return Ok(Status::StreamEnd);
             }
-            return self.decompress_with_window(input, output, 0, 0);
+            return self.decompress_with_window(input, output, 0, 0, <[u8]>::copy_from_slice);
         }
 
         let (mut in_pos, mut out_pos) = (0, 0);
@@ -291,7 +300,7 @@ impl InflateBackend for Inflate {
         if self.dec.total_in() == 0 && !self.done && !input.is_empty() && roomy {
             (in_pos, out_pos) = self.start(input, output).unwrap_or((0, 0));
         }
-        self.decompress_with_window(input, output, in_pos, out_pos)
+        self.decompress_with_window(input, output, in_pos, out_pos, <[u8]>::copy_from_slice)
     }
 
     fn decompress_uninit(
@@ -300,27 +309,34 @@ impl InflateBackend for Inflate {
         output: &mut [MaybeUninit<u8>],
         flush: FlushDecompress,
     ) -> Result<Status, DecompressError> {
-        // The output can be far larger than what a small stream decodes to, so
-        // clear only what it likely needs, and the rest if it doesn't end there.
-        // `Finish` starts over if it runs out of room, so give it everything.
-        let piece = input.len().saturating_mul(8).max(MIN_CLEAR);
-        let fresh = self.dec.total_in() == 0 && !self.done && self.failed.is_none();
-        if !fresh || input.is_empty() || flush == FlushDecompress::Finish || piece >= output.len() {
-            return self.decompress(input, initialize_buffer(output), flush);
+        if let Some(e) = self.failed {
+            return mem::decompress_failed(ErrorMessage(message(e)));
         }
-        let piece = piece.min(MAX_START);
-        let (read, written) = self
-            .start(input, initialize_buffer(&mut output[..piece]))
-            .unwrap_or((0, 0));
-        if self.done {
-            self.total_in = self.dec.total_in();
-            self.total_out += written as u64;
-            return Ok(Status::StreamEnd);
+
+        let (mut read, mut written) = (0, 0);
+        if self.dec.total_in() == 0 && !self.done && !input.is_empty() {
+            // Clear only the prefix used for direct decoding. `Finish` starts
+            // over if it runs out of room, so give it everything.
+            let piece = input.len().saturating_mul(8).max(MIN_CLEAR);
+            if flush == FlushDecompress::Finish || piece >= output.len() {
+                return self.decompress(input, initialize_buffer(output), flush);
+            }
+            let piece = piece.min(MAX_START);
+            (read, written) = self
+                .start(input, initialize_buffer(&mut output[..piece]))
+                .unwrap_or((0, 0));
+            if self.done {
+                self.total_in = self.dec.total_in();
+                self.total_out += written as u64;
+                return Ok(Status::StreamEnd);
+            }
         }
-        initialize_buffer(&mut output[piece..]);
-        // SAFETY: Both the prefix and the suffix have been initialized.
-        let output = unsafe { &mut *(output as *mut [MaybeUninit<u8>] as *mut [u8]) };
-        self.decompress_with_window(input, output, read, written)
+
+        self.decompress_with_window(input, output, read, written, |dst, src| {
+            for (slot, &byte) in dst.iter_mut().zip(src) {
+                slot.write(byte);
+            }
+        })
     }
 
     fn reset(&mut self, zlib_header: bool) {
@@ -544,6 +560,38 @@ mod tests {
                 assert_eq!(output, input[..capacity.min(input.len())]);
             }
         }
+    }
+
+    #[test]
+    fn appends_window_output_across_calls() {
+        let input = vec![b'a'; 4 * MIN_BUF];
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&input).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        // Outgrow the direct decode prefix, then drain the window into the
+        // same vector without overwriting the bytes already there.
+        let prefix = b"prefix";
+        let mut output = Vec::with_capacity(MIN_BUF);
+        output.extend_from_slice(prefix);
+        let mut decoder = Decompress::new(true);
+        let status = decoder
+            .decompress_vec(&compressed, &mut output, FlushDecompress::None)
+            .unwrap();
+        assert_eq!(status, Status::Ok);
+        assert_eq!(output.len(), output.capacity());
+        assert_eq!(decoder.total_out() as usize, output.len() - prefix.len());
+
+        let rest = &compressed[decoder.total_in() as usize..];
+        output.reserve(input.len());
+        let status = decoder
+            .decompress_vec(rest, &mut output, FlushDecompress::Finish)
+            .unwrap();
+        assert_eq!(status, Status::StreamEnd);
+        assert_eq!(decoder.total_in() as usize, compressed.len());
+        assert_eq!(decoder.total_out() as usize, input.len());
+        assert_eq!(&output[..prefix.len()], prefix);
+        assert!(output[prefix.len()..] == input);
     }
 
     /// Streams that end before, at and after the points where decoding moves
