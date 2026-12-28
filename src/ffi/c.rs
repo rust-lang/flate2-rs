@@ -18,11 +18,11 @@ impl ErrorMessage {
     }
 }
 
-pub struct StreamWrapper {
+struct StreamWrapper {
     // SAFETY: The field `inner` must always be accessed as a raw pointer,
     // since it points to a cyclic structure, and it must never be copied
     // by Rust.
-    pub inner: *mut mz_stream,
+    inner: *mut mz_stream,
 }
 
 impl fmt::Debug for StreamWrapper {
@@ -133,25 +133,33 @@ unsafe impl<D: Direction> Sync for Stream<D> {}
 
 /// Trait used to call the right destroy/end function on the inner
 /// stream object on drop.
-pub trait Direction {
+trait Direction {
     unsafe fn destroy(stream: *mut mz_stream) -> c_int;
 }
 
 #[derive(Debug)]
-pub enum DirCompress {}
+enum DirCompress {}
 #[derive(Debug)]
-pub enum DirDecompress {}
+enum DirDecompress {}
 
 #[derive(Debug)]
-pub struct Stream<D: Direction> {
-    pub stream_wrapper: StreamWrapper,
-    pub total_in: u64,
-    pub total_out: u64,
-    pub _marker: marker::PhantomData<D>,
+struct Stream<D: Direction> {
+    stream_wrapper: StreamWrapper,
+    total_in: u64,
+    total_out: u64,
+    _marker: marker::PhantomData<D>,
 }
 
 impl<D: Direction> Stream<D> {
-    pub fn msg(&self) -> ErrorMessage {
+    // zlib uses uLong for this field, which can be wider than 32 bits.
+    #[allow(clippy::unnecessary_cast)]
+    fn adler(&self) -> u32 {
+        // SAFETY: The stream stays allocated until drop. Read the checksum
+        // directly without creating a reference to the self-referential stream.
+        unsafe { (*self.stream_wrapper.inner).adler as u32 }
+    }
+
+    fn msg(&self) -> ErrorMessage {
         // SAFETY: The field `inner` must always be accessed as a raw pointer,
         // since it points to a cyclic structure. No copies of `inner` can be
         // retained for longer than the lifetime of `self`.
@@ -184,13 +192,35 @@ impl Direction for DirDecompress {
     }
 }
 
+fn dictionary_len(dictionary: &[u8]) -> uInt {
+    assert!(dictionary.len() < uInt::MAX as usize);
+    dictionary.len() as uInt
+}
+
 #[derive(Debug)]
 pub struct Inflate {
-    pub inner: Stream<DirDecompress>,
+    inner: Stream<DirDecompress>,
     window_bits: u8,
 }
 
 impl Inflate {
+    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, DecompressError> {
+        let len = dictionary_len(dictionary);
+        let stream = self.inner.stream_wrapper.inner;
+        // SAFETY: We have exclusive access to the initialized stream. zlib
+        // copies the dictionary during the call and its length fits in uInt.
+        let rc = unsafe {
+            (*stream).msg = ptr::null_mut();
+            inflateSetDictionary(stream, dictionary.as_ptr(), len)
+        };
+        match rc {
+            MZ_OK => Ok(self.inner.adler()),
+            MZ_STREAM_ERROR => mem::decompress_failed(self.inner.msg()),
+            MZ_DATA_ERROR => mem::decompress_need_dict(self.inner.adler()),
+            c => panic!("unknown return code: {}", c),
+        }
+    }
+
     unsafe fn decompress_inner(
         &mut self,
         input: &[u8],
@@ -229,8 +259,7 @@ impl Inflate {
                 MZ_OK => Ok(Status::Ok),
                 MZ_BUF_ERROR => Ok(Status::BufError),
                 MZ_STREAM_END => Ok(Status::StreamEnd),
-                #[allow(clippy::unnecessary_cast)]
-                MZ_NEED_DICT => mem::decompress_need_dict((*raw).adler as u32),
+                MZ_NEED_DICT => mem::decompress_need_dict(self.inner.adler()),
                 c => panic!("unknown return code: {}", c),
             }
         }
@@ -311,10 +340,41 @@ impl Backend for Inflate {
 
 #[derive(Debug)]
 pub struct Deflate {
-    pub inner: Stream<DirCompress>,
+    inner: Stream<DirCompress>,
 }
 
 impl Deflate {
+    pub fn set_dictionary(&mut self, dictionary: &[u8]) -> Result<u32, CompressError> {
+        let len = dictionary_len(dictionary);
+        let stream = self.inner.stream_wrapper.inner;
+        // SAFETY: We have exclusive access to the initialized stream. zlib
+        // copies the dictionary during the call and its length fits in uInt.
+        let rc = unsafe {
+            (*stream).msg = ptr::null_mut();
+            deflateSetDictionary(stream, dictionary.as_ptr(), len)
+        };
+        match rc {
+            MZ_OK => Ok(self.inner.adler()),
+            MZ_STREAM_ERROR => mem::compress_failed(self.inner.msg()),
+            c => panic!("unknown return code: {}", c),
+        }
+    }
+
+    pub fn set_level(&mut self, level: Compression) -> Result<(), CompressError> {
+        let stream = self.inner.stream_wrapper.inner;
+        // SAFETY: The initialized stream is exclusively borrowed for the call.
+        // Between calls the stream holds no borrowed input or output buffers.
+        let rc = unsafe {
+            (*stream).msg = ptr::null_mut();
+            deflateParams(stream, level.0 as c_int, MZ_DEFAULT_STRATEGY)
+        };
+        match rc {
+            MZ_OK => Ok(()),
+            MZ_BUF_ERROR => mem::compress_failed(self.inner.msg()),
+            c => panic!("unknown return code: {}", c),
+        }
+    }
+
     unsafe fn compress_inner(
         &mut self,
         input: &[u8],
@@ -420,7 +480,11 @@ impl Backend for Deflate {
     }
 }
 
-pub use self::c_backend::*;
+use self::c_backend::*;
+// Only the flush modes and default window size are needed outside this module.
+pub use self::c_backend::{
+    MZ_DEFAULT_WINDOW_BITS, MZ_FINISH, MZ_FULL_FLUSH, MZ_NO_FLUSH, MZ_PARTIAL_FLUSH, MZ_SYNC_FLUSH,
+};
 
 /// For backwards compatibility, we provide symbols as `mz_` to mimic the miniz API
 #[allow(bad_style)]
@@ -441,7 +505,9 @@ mod c_backend {
     pub use libz::inflate as mz_inflate;
     pub use libz::inflateEnd as mz_inflateEnd;
     pub use libz::z_stream as mz_stream;
-    pub use libz::*;
+    pub use libz::{
+        deflateParams, deflateSetDictionary, inflateReset2, inflateSetDictionary, uInt,
+    };
 
     pub use libz::Z_BLOCK as MZ_BLOCK;
     pub use libz::Z_BUF_ERROR as MZ_BUF_ERROR;
@@ -476,7 +542,7 @@ mod c_backend {
             window_bits,
             mem_level,
             strategy,
-            zlibVersion(),
+            libz::zlibVersion(),
             mem::size_of::<mz_stream>() as c_int,
         )
     }
@@ -484,7 +550,7 @@ mod c_backend {
         libz::inflateInit2_(
             stream,
             window_bits,
-            zlibVersion(),
+            libz::zlibVersion(),
             mem::size_of::<mz_stream>() as c_int,
         )
     }
