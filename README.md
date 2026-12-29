@@ -65,6 +65,16 @@ fn main() {
 }
 ```
 
+For gzip files that may contain multiple members, use
+[`MultiGzDecoder`](https://docs.rs/flate2/latest/flate2/read/struct.MultiGzDecoder.html)
+instead of `GzDecoder`, which only decodes the first member.
+
+A `.tar.gz` file contains a gzip-compressed tar archive. Use `flate2` to
+decompress the gzip stream and the [`tar`](https://docs.rs/tar/latest/tar/)
+crate to unpack its entries. See the Rust Cookbook's
+[Decompress a tarball](https://rust-lang-nursery.github.io/rust-cookbook/compression/tar.html#decompress-a-tarball)
+example.
+
 ## Backends
 
 The default `miniz_oxide` backend has the advantage of only using safe Rust.
