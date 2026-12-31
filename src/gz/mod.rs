@@ -1,6 +1,7 @@
 use crate::io::{BufRead, Error, ErrorKind, Read, Result, Write};
 use alloc::boxed::Box;
 use alloc::ffi::CString;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::convert::TryFrom;
 use core::time;
@@ -109,6 +110,11 @@ pub enum GzHeaderState {
     Crc(Option<Box<Crc>>, u8, [u8; 2]),
     #[default]
     Complete,
+    // A terminal parse error has been reported. Unlike `WouldBlock` or
+    // `UnexpectedEof`, which mean more input may complete the header, an
+    // invalid header must not become acceptable if parsing is retried with
+    // the remaining input.
+    Failed(String),
 }
 
 #[derive(Debug, Default)]
@@ -128,6 +134,19 @@ impl GzHeaderParser {
     }
 
     fn parse<R: BufRead>(&mut self, r: &mut R) -> Result<()> {
+        if let GzHeaderState::Failed(message) = &self.state {
+            return Err(Error::new(ErrorKind::InvalidInput, message.clone()));
+        }
+        let result = self.parse_inner(r);
+        if let Err(err) = &result {
+            if err.kind() == ErrorKind::InvalidInput {
+                self.state = GzHeaderState::Failed(err.to_string());
+            }
+        }
+        result
+    }
+
+    fn parse_inner<R: BufRead>(&mut self, r: &mut R) -> Result<()> {
         loop {
             match &mut self.state {
                 GzHeaderState::Start(count, buffer) => {
@@ -226,6 +245,9 @@ impl GzHeaderParser {
                 }
                 GzHeaderState::Complete => {
                     return Ok(());
+                }
+                GzHeaderState::Failed(message) => {
+                    return Err(Error::new(ErrorKind::InvalidInput, message.clone()));
                 }
             }
         }
@@ -368,9 +390,16 @@ impl GzBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if the `filename` slice contains a zero.
+    /// Panics if the `filename` slice contains a zero, or if it is longer
+    /// than 65535 bytes, the maximum length accepted by this crate's gzip
+    /// decoders.
     pub fn filename<T: Into<Vec<u8>>>(mut self, filename: T) -> GzBuilder {
-        self.filename = Some(CString::new(filename.into()).unwrap());
+        let filename = filename.into();
+        assert!(
+            filename.len() <= MAX_HEADER_BUF,
+            "gzip filename length cannot exceed {}", MAX_HEADER_BUF
+        );
+        self.filename = Some(CString::new(filename).unwrap());
         self
     }
 
@@ -378,9 +407,16 @@ impl GzBuilder {
     ///
     /// # Panics
     ///
-    /// Panics if the `comment` slice contains a zero.
+    /// Panics if the `comment` slice contains a zero, or if it is longer
+    /// than 65535 bytes, the maximum length accepted by this crate's gzip
+    /// decoders.
     pub fn comment<T: Into<Vec<u8>>>(mut self, comment: T) -> GzBuilder {
-        self.comment = Some(CString::new(comment.into()).unwrap());
+        let comment = comment.into();
+        assert!(
+            comment.len() <= MAX_HEADER_BUF,
+            "gzip comment length cannot exceed {}", MAX_HEADER_BUF
+        );
+        self.comment = Some(CString::new(comment).unwrap());
         self
     }
 
@@ -791,6 +827,42 @@ mod tests {
     #[should_panic(expected = "gzip extra field length cannot exceed u16::MAX")]
     fn extra_too_long() {
         GzBuilder::new().extra(vec![0; u16::MAX as usize + 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "gzip filename length cannot exceed 65535")]
+    fn filename_too_long() {
+        GzBuilder::new().filename(vec![b'n'; super::MAX_HEADER_BUF + 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "gzip comment length cannot exceed 65535")]
+    fn comment_too_long() {
+        GzBuilder::new().comment(vec![b'c'; super::MAX_HEADER_BUF + 1]);
+    }
+
+    #[test]
+    fn header_field_too_long_is_terminal() {
+        // A filename one byte over the limit: the first parse reports the
+        // error after consuming the excess byte, leaving only the
+        // terminating nul. Retrying with that remaining input must not
+        // accept the truncated filename and complete the header.
+        for flag in [super::FNAME, super::FCOMMENT] {
+            let mut header = vec![0x1f, 0x8b, 8, flag, 0, 0, 0, 0, 0, 255];
+            header.extend(vec![b'n'; super::MAX_HEADER_BUF + 1]);
+            header.push(0);
+
+            let mut parser = GzHeaderParser::new();
+            let mut input = header.as_slice();
+            let err = parser.parse(&mut input).unwrap_err();
+            assert_eq!(err.kind(), crate::io::ErrorKind::InvalidInput);
+            assert_eq!(input, [0]);
+
+            let err = parser.parse(&mut input).unwrap_err();
+            assert_eq!(err.kind(), crate::io::ErrorKind::InvalidInput);
+            assert_eq!(err.to_string(), "gzip header field too long");
+            assert!(parser.header().is_none());
+        }
     }
 
     #[test]
