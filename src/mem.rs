@@ -388,13 +388,12 @@ impl Compress {
         output: &mut Vec<u8>,
         flush: FlushCompress,
     ) -> Result<Status, CompressError> {
-        // SAFETY: bytes_written is the number of bytes written into `out`
+        // SAFETY: The change in total_out counts initialized bytes in `out`.
         unsafe {
             write_to_spare_capacity_of_vec(output, |out| {
                 let before = self.total_out();
                 let ret = self.compress_uninit(input, out, flush);
-                let bytes_written = self.total_out() - before;
-                (bytes_written as usize, ret)
+                (before, self.total_out(), ret)
             })
         }
     }
@@ -533,13 +532,12 @@ impl Decompress {
         output: &mut Vec<u8>,
         flush: FlushDecompress,
     ) -> Result<Status, DecompressError> {
-        // SAFETY: bytes_written is the number of bytes written into `out`
+        // SAFETY: The change in total_out counts initialized bytes in `out`.
         unsafe {
             write_to_spare_capacity_of_vec(output, |out| {
                 let before = self.total_out();
                 let ret = self.decompress_uninit(input, out, flush);
-                let bytes_written = self.total_out() - before;
-                (bytes_written as usize, ret)
+                (before, self.total_out(), ret)
             })
         }
     }
@@ -640,33 +638,59 @@ impl fmt::Display for CompressError {
     }
 }
 
+// Check backend counters before narrowing to usize or exposing newly written bytes.
+fn output_count(before: u64, after: u64, available: usize) -> usize {
+    let written = after.checked_sub(before).expect("output counter decreased");
+    assert!(written <= available as u64, "output exceeds spare capacity");
+    written as usize
+}
+
 /// Allows `writer` to write data into the spare capacity of the `output` vector.
 /// This will not reallocate the vector provided or attempt to grow it, so space
 /// for the `output` must be reserved by the caller before calling this
 /// function.
 ///
-/// `writer` needs to return the number of bytes written (and can also return
-/// another arbitrary return value).
+/// `writer` returns the output counters before and after writing, along with its result.
 ///
 /// # Safety:
 ///
-/// The length returned by the `writer` must be equal to actual number of bytes written
-/// to the uninitialized slice passed in and initialized.
+/// The increase in the output counter must equal the length of the prefix
+/// initialized by `writer`. A bounds check alone cannot verify initialization.
 unsafe fn write_to_spare_capacity_of_vec<T>(
     output: &mut Vec<u8>,
-    writer: impl FnOnce(&mut [MaybeUninit<u8>]) -> (usize, T),
+    writer: impl FnOnce(&mut [MaybeUninit<u8>]) -> (u64, u64, T),
 ) -> T {
-    let cap = output.capacity();
     let len = output.len();
 
-    let (bytes_written, ret) = writer(output.spare_capacity_mut());
-    output.set_len(cap.min(len + bytes_written)); // Sanitizes `bytes_written`.
+    let spare = output.spare_capacity_mut();
+    let (before, after, ret) = writer(spare);
+    let bytes_written = output_count(before, after, spare.len());
+    // SAFETY: the caller guarantees that this prefix of the spare capacity was initialized.
+    unsafe { output.set_len(len + bytes_written) };
 
     ret
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn output_count_bounds() {
+        assert_eq!(super::output_count(5, 5, 0), 0);
+        assert_eq!(super::output_count(u64::MAX - 4, u64::MAX, 4), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "output counter decreased")]
+    fn output_count_rejects_decrease() {
+        super::output_count(9, 8, 10);
+    }
+
+    #[test]
+    #[should_panic(expected = "output exceeds spare capacity")]
+    fn output_count_rejects_excess() {
+        super::output_count(0, u64::MAX, 8);
+    }
+
     use crate::io::Write;
     use alloc::vec::Vec;
 
