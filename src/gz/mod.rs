@@ -261,22 +261,32 @@ fn read_into<R: Read>(r: &mut R, buffer: &mut [u8]) -> Result<usize> {
 
 // Read `r` up to the first nul byte, pushing non-nul bytes to `buffer`.
 fn read_to_nul<R: BufRead>(r: &mut R, buffer: &mut Vec<u8>) -> Result<()> {
-    let mut bytes = r.bytes();
     loop {
-        match bytes.next().transpose()? {
-            Some(0) => return Ok(()),
-            Some(_) if buffer.len() == MAX_HEADER_BUF => {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    "gzip header field too long",
-                ));
-            }
-            Some(byte) => {
-                buffer.push(byte);
-            }
-            None => {
-                return Err(ErrorKind::UnexpectedEof.into());
-            }
+        let bytes = match r.fill_buf() {
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if bytes.is_empty() {
+            return Err(ErrorKind::UnexpectedEof.into());
+        }
+
+        // Inspect at most one byte past the field limit, for the terminator.
+        let remaining = MAX_HEADER_BUF - buffer.len();
+        let chunk = &bytes[..bytes.len().min(remaining + 1)];
+        if let Some(end) = chunk.iter().position(|&b| b == 0) {
+            buffer.extend_from_slice(&chunk[..end]);
+            r.consume(end + 1);
+            return Ok(());
+        }
+
+        let len = chunk.len();
+        buffer.extend_from_slice(&chunk[..len.min(remaining)]);
+        r.consume(len);
+        if len > remaining {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "gzip header field too long",
+            ));
         }
     }
 }
@@ -473,6 +483,48 @@ mod tests {
     use super::{read, write, GzBuilder, GzHeaderParser};
     use crate::{Compression, GzHeader};
     use rand::{rng, Rng};
+
+    #[test]
+    fn header_field_uses_buffered_input() {
+        use crate::io::{BufRead, Result};
+
+        struct Buffered<'a>(&'a [u8], usize);
+        impl Read for Buffered<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                self.1 += 1;
+                self.0.read(buf)
+            }
+        }
+        impl BufRead for Buffered<'_> {
+            fn fill_buf(&mut self) -> Result<&[u8]> {
+                self.1 += 1;
+                Ok(self.0)
+            }
+            fn consume(&mut self, n: usize) {
+                self.0 = &self.0[n..];
+            }
+        }
+
+        let mut bytes = vec![b'x'; super::MAX_HEADER_BUF];
+        bytes.extend_from_slice(b"\0tail");
+        let mut input = Buffered(&bytes, 0);
+        let mut field = Vec::new();
+        super::read_to_nul(&mut input, &mut field).unwrap();
+        assert_eq!(field, &bytes[..super::MAX_HEADER_BUF]);
+        assert_eq!(input.0, b"tail");
+        assert_eq!(input.1, 1);
+    }
+
+    #[test]
+    fn header_field_limit_includes_previous_chunks() {
+        let mut field = vec![b'x'; super::MAX_HEADER_BUF - 1];
+        let mut input = &b"yz\0tail"[..];
+        let err = super::read_to_nul(&mut input, &mut field).unwrap_err();
+        assert_eq!(err.kind(), super::ErrorKind::InvalidInput);
+        assert_eq!(field.len(), super::MAX_HEADER_BUF);
+        assert_eq!(field.last(), Some(&b'y'));
+        assert_eq!(input, b"\0tail");
+    }
 
     #[test]
     fn roundtrip() {
